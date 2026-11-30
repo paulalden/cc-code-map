@@ -24,10 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The oldest fzf the README says the popup runs on.
+      # The oldest fzf the README says the popup runs on. Its release tag
+      # has no "v".
       - name: Install fzf 0.53.0
         run: |
-          curl -fsSL https://github.com/junegunn/fzf/releases/download/v0.53.0/fzf-0.53.0-linux_amd64.tar.gz \
+          curl -fsSL https://github.com/junegunn/fzf/releases/download/0.53.0/fzf-0.53.0-linux_amd64.tar.gz \
             | sudo tar -xz -C /usr/local/bin fzf
           fzf --version
       - name: Lint the popup and its tests
