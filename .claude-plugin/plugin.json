@@ -1,0 +1,10 @@
+{
+  "name": "cc-code-map",
+  "version": "0.1.0",
+  "description": "A pane listing the files Claude changes, and the classes and methods each change adds, changes or removes",
+  "author": {
+    "name": "Paul Alden"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

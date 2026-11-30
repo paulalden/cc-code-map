@@ -1,0 +1,13 @@
+{
+  "name": "cc-code-map",
+  "owner": {
+    "name": "Paul Alden"
+  },
+  "description": "cc-code-map: a Claude Code mod that lists the files, classes and methods Claude changes in a session.",
+  "plugins": [
+    {
+      "name": "cc-code-map",
+      "source": "./"
+    }
+  ]
+}
