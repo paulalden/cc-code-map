@@ -1,10 +1,18 @@
 {
   "name": "cc-code-map",
-  "version": "0.1.0",
-  "description": "A pane listing the files Claude changes, and the classes and methods each change adds, changes or removes",
+  "version": "0.2.0",
+  "description": "A pane listing the files Claude changes, and the classes and methods each change adds, changes or removes; under tmux, a popup with each change",
   "author": {
     "name": "Paul Alden"
   },
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "explain": {
+      "type": "boolean",
+      "title": "One line per change",
+      "description": "Under each changed method, a line on what the change did and why, written by Haiku: one small model call per change, and one for a plan with no Structure section, added to the session's cost. Off, the mod makes no model calls.",
+      "default": true
+    }
+  }
 }

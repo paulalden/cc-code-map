@@ -1,0 +1,36 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The version the README says the mod is tested on.
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.326
+      - name: Validate the mod
+        run: claude plugin validate .
+      - name: Test the mod
+        run: claude plugin test .
+
+  popup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The oldest fzf the README says the popup runs on.
+      - name: Install fzf 0.53.0
+        run: |
+          curl -fsSL https://github.com/junegunn/fzf/releases/download/v0.53.0/fzf-0.53.0-linux_amd64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin fzf
+          fzf --version
+      - name: Lint the popup and its tests
+        run: shellcheck bin/code-map-view tests/code-map-view.test.sh
+      - name: Test the popup, its options against that fzf too
+        run: bash tests/code-map-view.test.sh

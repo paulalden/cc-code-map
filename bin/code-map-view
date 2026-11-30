@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# The code map's popup: the files and methods Claude changed this session
+# on the left, and on the right the change itself. Reads what the
+# cc-code-map mod keeps for the tmux pane Claude Code runs in.
+#
+#   code-map-view [pane]   the popup; the pane under it by default
+#
+# fzf runs the rest, each with DIR, the map's folder, and STATE, this
+# popup's own: which files are open, where the cursor goes, and whether a
+# search shows every row.
+#
+#   --rows DIR STATE                   the rows shown
+#   --enter DIR STATE KIND PATH LINE QUERY
+#                                      Enter: opens or closes a file, or edits
+#   --edit KIND PATH LINE              a row's file in $EDITOR at its line
+#   --search DIR STATE QUERY           every row while searching
+#   --loaded DIR STATE QUERY           the cursor back on its file
+#   --refresh DIR STATE PATH           ctrl-r: the map read again
+#   --esc QUERY                        Esc: clears a search, else closes
+#   --preview DIR KIND PATH LINE DIFF NAME WHY END
+#                                      the right side for a row
+#
+# The list's fields, by tab, come from popupList in hooks/register.tsx:
+# 1 shown, 2 kind (file, item, removed, plan, planned), 3 path, 4 line,
+# 5 diff, 6 name, 7 why, 8 a method's last line. The two must change
+# together; tests/code-map-view.test.sh checks the script's side.
+
+set -u
+
+self=$(printf %q "${BASH_SOURCE[0]}")
+
+dim() { printf '\e[2m%s\e[22m\n' "$1"; }
+
+# A message, held until a key is pressed.
+pause() {
+  echo "$1"
+  echo
+  dim "${2:-Press any key to close.}"
+  read -rsn1
+}
+
+# Without bat, a diff coloured by sed.
+coloured() {
+  sed -e $'s/^+.*/\e[32m&\e[39m/' -e $'s/^-.*/\e[31m&\e[39m/' -e $'s/^@@.*/\e[36m&\e[39m/'
+}
+
+preview() {
+  local dir=$1 kind=$2 path=$3 line=$4 diff=$5 name=$6 why=$7 end=${8:-}
+
+  printf '\e[1m%s\e[22m\n' "$name"
+  [[ -n $why ]] && dim "$why"
+  echo
+
+  case $kind in
+  plan | planned)
+    dim 'Planned: not written yet.'
+    ;;
+  item)
+    if [[ ! -f $path ]]; then
+      dim 'The file is gone.'
+      return
+    fi
+
+    # The thing itself, with a little before it; to the end of the file
+    # when its end isn't known.
+    local from=$((line > 3 ? line - 3 : 1))
+
+    if command -v bat >/dev/null 2>&1; then
+      # Line numbers are decorations, which bat leaves out into a pipe.
+      bat --color=always --decorations=always --style=numbers --paging=never \
+        --highlight-line "$line" --line-range "$from:$end" "$path"
+    else
+      awk -v from="$from" -v end="$end" \
+        'NR >= from && (end == "" || NR <= end + 0) { printf "%5d  %s\n", NR, $0 }' "$path"
+    fi
+    ;;
+  *)
+    # A file, or a thing removed from it: what this session changed in it,
+    # each change's hunks in turn, under what the list's marks mean.
+    [[ $kind == file ]] && dim '+ added   ~ changed   - removed   · planned' && echo
+
+    if [[ ! -s $dir/$diff ]]; then
+      dim 'No changes kept for this file.'
+      return
+    fi
+
+    if command -v bat >/dev/null 2>&1; then
+      sed 1,2d "$dir/$diff" | bat --color=always --style=plain --paging=never --language=diff
+    else
+      sed 1,2d "$dir/$diff" | coloured
+    fi
+    ;;
+  esac
+}
+
+# The rows shown: each file, written (`file`) or planned (`plan`), marked
+# open or closed, and the methods of the open ones. While searching, every
+# row, so a search finds methods in closed files too.
+rows() {
+  local dir=$1 state=$2
+  local all=0
+
+  [[ $(cat "$state/mode") == all ]] && all=1
+
+  awk -F'\t' -v OFS='\t' -v all="$all" -v opened="$state/open" '
+    FILENAME == opened { open[$0] = 1; next }
+    $2 == "file" || $2 == "plan" {
+      $1 = ((all || ($3 in open)) ? "▾ " : "▸ ") $1
+      print
+      next
+    }
+    all || ($3 in open)
+  ' "$state/open" "$dir/list"
+}
+
+# The cursor goes back to this file's row after the rows change.
+aim() { printf '%s\n' "$2" >"$1/cursor"; }
+
+# Paths go to awk through the environment: `awk -v` would read a backslash
+# in one as an escape.
+is_open() { CM_PATH=$2 awk '$0 == ENVIRON["CM_PATH"] { found = 1 } END { exit !found }' "$1/open"; }
+
+# The popup's fzf options, for a map folder and a popup's own. Your own fzf
+# defaults apply; those that would read a whole line as a file are set
+# again here.
+set_options() {
+  local d s
+  d=$(printf %q "$1")
+  s=$(printf %q "$2")
+  options=(
+    --no-tmux --no-multi --ansi --no-sort --layout=reverse --cycle
+    --delimiter=$'\t' --with-nth=1
+    --bind "load:transform($self --loaded $d $s {q})"
+    --bind "change:transform($self --search $d $s {q})"
+    --bind "enter:transform($self --enter $d $s {2} {3} {4} {q})"
+    --bind "ctrl-o:execute($self --edit {2} {3} {4})"
+    --bind "ctrl-r:transform($self --refresh $d $s {3})"
+    --bind "esc:transform($self --esc {q})"
+    --bind 'ctrl-d:preview-half-page-down,ctrl-u:preview-half-page-up'
+    --bind 'shift-down:preview-down,shift-up:preview-up'
+    --bind 'focus:change-preview-label()'
+    --header $'Enter: open a file, or edit a method\nType: search · Esc: clear it, or close\nctrl-o: edit at the line · ctrl-r: refresh\nctrl-d ctrl-u shift-↑ shift-↓: scroll preview'
+    --preview "$self --preview $d {2} {3} {4} {5} {6} {7} {8}"
+    --preview-window 'right,60%'
+  )
+}
+
+# Whether this fzf takes every option: it checks them all, even when only
+# filtering nothing. What it refused, if anything, is left in $refused.
+takes_options() {
+  refused=$(fzf "${options[@]}" --filter '' </dev/null 2>&1 >/dev/null)
+  [[ $? -ne 2 ]]
+}
+
+case ${1:-} in
+--rows)
+  rows "$2" "$3"
+  exit 0
+  ;;
+--enter)
+  dir=$2 state=$3 kind=$4 path=$5 line=$6 query=${7:-}
+  reload="reload($self --rows $(printf %q "$dir") $(printf %q "$state"))"
+
+  # No row under the cursor, as when a search matches nothing.
+  [[ -z $kind ]] && exit 0
+
+  if [[ $kind == file || $kind == plan ]]; then
+    aim "$state" "$path"
+
+    # While searching: back to the folded list, on this file, open.
+    if [[ -n $query ]]; then
+      is_open "$state" "$path" || printf '%s\n' "$path" >>"$state/open"
+      echo folded >"$state/mode"
+      echo "clear-query+$reload"
+      exit 0
+    fi
+
+    if is_open "$state" "$path"; then
+      CM_PATH=$path awk '$0 != ENVIRON["CM_PATH"]' "$state/open" >"$state/open.new"
+      mv "$state/open.new" "$state/open"
+    else
+      printf '%s\n' "$path" >>"$state/open"
+    fi
+
+    echo "$reload"
+  else
+    # The colon form takes the rest of the line, so a path may hold ( or ).
+    echo "execute:$self --edit $(printf %q "$kind") $(printf %q "$path") $(printf %q "$line")"
+  fi
+
+  exit 0
+  ;;
+--edit)
+  if [[ $2 == plan || $2 == planned ]]; then
+    pause 'Planned: not written yet, so there is nothing to open.' 'Press any key to go back.'
+  elif [[ $2 == removed ]]; then
+    pause 'Removed: no longer in the file. Its file row shows the change.' 'Press any key to go back.'
+  elif [[ ! -f $3 ]]; then
+    pause "The file is gone: $3" 'Press any key to go back.'
+  else
+    # Read by the shell, as git reads it, so it may carry flags or a quoted
+    # path with spaces.
+    sh -c "${EDITOR:-vi} \"\$@\"" editor "+$4" "$3"
+  fi
+
+  exit 0
+  ;;
+--search)
+  dir=$2 state=$3 want=folded
+
+  [[ -n $4 ]] && want=all
+
+  if [[ $(cat "$state/mode") != "$want" ]]; then
+    echo "$want" >"$state/mode"
+    echo "reload($self --rows $(printf %q "$dir") $(printf %q "$state"))"
+  fi
+
+  exit 0
+  ;;
+--loaded)
+  dir=$2 state=$3
+
+  # While searching, fzf puts the cursor on the best match.
+  [[ -n $4 ]] && exit 0
+
+  at=$(rows "$dir" "$state" | CM_PATH=$(cat "$state/cursor") awk -F'\t' '
+    ($2 == "file" || $2 == "plan") && $3 == ENVIRON["CM_PATH"] { print NR; exit }
+  ')
+  echo "pos(${at:-1})"
+  exit 0
+  ;;
+--esc)
+  if [[ -n ${2:-} ]]; then echo clear-query; else echo abort; fi
+  exit 0
+  ;;
+--refresh)
+  aim "$3" "$4"
+  echo "reload($self --rows $(printf %q "$2") $(printf %q "$3"))"
+  exit 0
+  ;;
+--preview)
+  shift
+  preview "$@"
+  exit 0
+  ;;
+--check)
+  # Whether this fzf can run the popup, for tests and CI.
+  set_options /dev/null /dev/null
+
+  if takes_options; then
+    echo ok
+    exit 0
+  fi
+
+  echo "$refused"
+  exit 1
+  ;;
+esac
+
+pane=${1:-$(tmux display-message -p '#{pane_id}')}
+dir="$HOME/.cache/cc-code-map/${pane#%}"
+
+if ! command -v fzf >/dev/null 2>&1; then
+  pause 'The code map popup needs fzf: https://github.com/junegunn/fzf'
+  exit 1
+fi
+
+if [[ ! -s $dir/list ]]; then
+  pause 'No code changed yet in the Claude session in this pane.'
+  exit 0
+fi
+
+if ! state=$(mktemp -d "${TMPDIR:-/tmp}/code-map.XXXXXX"); then
+  pause 'The code map popup could not make a temporary folder.'
+  exit 1
+fi
+
+trap 'find "$state" -delete' EXIT
+
+# The file changed last starts open, with the cursor on it.
+start=$(cat "$dir/start" 2>/dev/null || echo 1)
+newest=$(awk -F'\t' -v at="$start" 'NR == at { print $3 }' "$dir/list")
+
+printf '%s\n' "$newest" >"$state/open"
+aim "$state" "$newest"
+echo folded >"$state/mode"
+
+set_options "$dir" "$state"
+
+# An fzf too old for one of these says so here, rather than the popup
+# closing at once.
+if ! takes_options; then
+  pause "Your fzf, $(fzf --version), can't run the code map popup: $refused. It needs fzf 0.53 or later."
+  exit 1
+fi
+
+rows "$dir" "$state" | fzf "${options[@]}"
+status=${PIPESTATUS[1]}
+
+# 0 is a row picked, 1 no match, 130 Esc or ctrl-c: each a normal close.
+if [[ $status -ne 0 && $status -ne 1 && $status -ne 130 ]]; then
+  pause "fzf stopped with an error ($status), shown above."
+  exit 1
+fi
+
+exit 0
