@@ -17,6 +17,9 @@ export type MapItem = {
 export type MapFile = {
   // As the tool named it: absolute.
   path: string
+  // The repository it is in, when it is in one: its path is shown from
+  // there.
+  root?: string
   // Lines added and removed, over every change to the file.
   added: number
   removed: number

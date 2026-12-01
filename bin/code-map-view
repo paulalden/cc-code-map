@@ -29,7 +29,28 @@ set -u
 
 self=$(printf %q "${BASH_SOURCE[0]}")
 
-dim() { printf '\e[2m%s\e[22m\n' "$1"; }
+# The map's colours, each an escape's numbers, as the mod wrote them in
+# DIR/colours from its options (Nord, by default); the terminal's own dim,
+# green and red where it hasn't.
+QUIET=2 ADDED=32 REMOVED=31
+
+colours_from() {
+  local name value
+
+  [[ -r $1/colours ]] || return 0
+
+  while IFS='=' read -r name value; do
+    [[ $value =~ ^[0-9\;]+$ ]] || continue
+
+    case $name in
+    quiet) QUIET=$value ;;
+    added) ADDED=$value ;;
+    removed) REMOVED=$value ;;
+    esac
+  done <"$1/colours"
+}
+
+dim() { printf '\e[%sm%s\e[0m\n' "$QUIET" "$1"; }
 
 # A message, held until a key is pressed.
 pause() {
@@ -39,14 +60,17 @@ pause() {
   read -rsn1
 }
 
-# Without bat, a diff coloured by sed.
+# A diff in the map's colours: added lines, removed lines, hunk headers.
 coloured() {
-  sed -e $'s/^+.*/\e[32m&\e[39m/' -e $'s/^-.*/\e[31m&\e[39m/' -e $'s/^@@.*/\e[36m&\e[39m/'
+  sed -e "s/^+.*/$(printf '\e')[${ADDED}m&$(printf '\e')[0m/" \
+    -e "s/^-.*/$(printf '\e')[${REMOVED}m&$(printf '\e')[0m/" \
+    -e "s/^@@.*/$(printf '\e')[${QUIET}m&$(printf '\e')[0m/"
 }
 
 preview() {
   local dir=$1 kind=$2 path=$3 line=$4 diff=$5 name=$6 why=$7 end=${8:-}
 
+  colours_from "$dir"
   printf '\e[1m%s\e[22m\n' "$name"
   [[ -n $why ]] && dim "$why"
   echo
@@ -61,14 +85,19 @@ preview() {
       return
     fi
 
-    # The thing itself, with a little before it; to the end of the file
-    # when its end isn't known.
-    local from=$((line > 3 ? line - 3 : 1))
+    # The thing itself, from its first line; to the end of the file when
+    # its end isn't known. What this session did to it, marked in it: its
+    # lines in the file's whole diff, every line of the file in it.
+    local from=$((line > 1 ? line : 1)) whole
 
-    if command -v bat >/dev/null 2>&1; then
+    whole=$(whole_diff "$dir" "$path" "$diff")
+
+    if [[ -n $whole ]]; then
+      lines_of "$from" "$end" <<<"$whole"
+    elif command -v bat >/dev/null 2>&1; then
       # Line numbers are decorations, which bat leaves out into a pipe.
       bat --color=always --decorations=always --style=numbers --paging=never \
-        --highlight-line "$line" --line-range "$from:$end" "$path"
+        --line-range "$from:$end" "$path"
     else
       awk -v from="$from" -v end="$end" \
         'NR >= from && (end == "" || NR <= end + 0) { printf "%5d  %s\n", NR, $0 }' "$path"
@@ -79,38 +108,132 @@ preview() {
     # each change's hunks in turn, under what the list's marks mean.
     [[ $kind == file ]] && dim '+ added   ~ changed   - removed   · planned' && echo
 
-    if [[ ! -s $dir/$diff ]]; then
-      dim 'No changes kept for this file.'
-      return
-    fi
-
-    if command -v bat >/dev/null 2>&1; then
-      sed 1,2d "$dir/$diff" | bat --color=always --style=plain --paging=never --language=diff
-    else
-      sed 1,2d "$dir/$diff" | coloured
-    fi
+    file_diff "$dir" "$path" "$diff"
     ;;
   esac
 }
 
+# The file as it was before this session first changed it, and the file
+# now, or nothing for one gone.
+before_of() { printf '%s' "$1/${2%.diff}.before"; }
+now_of() { if [[ -e $1 ]]; then printf '%s' "$1"; else printf /dev/null; fi; }
+
+# The repository a file is in, if any.
+top_of() { git -C "${1%/*}" rev-parse --show-toplevel 2>/dev/null; }
+
+# All this session did to a file, in one diff, as the pane shows it: from
+# the copy of the file as it was to the file now, so Bash's changes are in
+# it too. Without that copy, as for a session that began before the map
+# kept one: git's changes not yet committed; then the changes the map kept
+# one by one; then the file's last commit. Each of those says which.
+file_diff() {
+  local dir=$1 path=$2 diff=$3 before top changes
+
+  before=$(before_of "$dir" "$diff")
+
+  if [[ -n $diff && -f $before ]]; then
+    changes=$(diff -u "$before" "$(now_of "$path")" | sed -n '/^@@/,$p')
+    if [[ -n $changes ]]; then coloured <<<"$changes"; else dim 'No changes to this file.'; fi
+    return
+  fi
+
+  top=$(top_of "$path")
+
+  if [[ -n $top ]]; then
+    changes=$(git -C "$top" diff HEAD -- "$path" 2>/dev/null | sed -n '/^@@/,$p')
+
+    if [[ -n $changes ]]; then
+      dim "Git's changes not yet committed:"
+      echo
+      coloured <<<"$changes"
+      return
+    fi
+  fi
+
+  if [[ -n $diff && -s $dir/$diff ]]; then
+    dim 'The changes the map kept, one by one:'
+    echo
+    sed 1,2d "$dir/$diff" | coloured
+    return
+  fi
+
+  changes=$([[ -n $top ]] && git -C "$top" log -1 -p --format='%h %s' -- "$path" 2>/dev/null)
+
+  if [[ -n $changes ]]; then
+    dim "No changes now. Its last commit, $(head -1 <<<"$changes"):"
+    echo
+    sed -n '/^@@/,$p' <<<"$changes" | coloured
+    return
+  fi
+
+  # Nothing to diff from: no copy, as for a file changed before the map
+  # kept them, and no git record, as for an ignored file.
+  dim "No diff to show: this session changed the file before the map kept a copy of it, and git doesn't track it."
+}
+
+# The file's whole diff with every line of the file in it, for a thing in
+# it: from the copy of the file as it was, else git's changes not yet
+# committed. Nothing where neither has a change.
+whole_diff() {
+  local dir=$1 path=$2 diff=$3 before top
+
+  before=$(before_of "$dir" "$diff")
+
+  if [[ -n $diff && -f $before ]]; then
+    diff -U 1000000 "$before" "$(now_of "$path")" | sed -n '/^@@/,$p'
+  elif top=$(top_of "$path") && [[ -n $top ]]; then
+    git -C "$top" diff -U1000000 HEAD -- "$path" 2>/dev/null | sed -n '/^@@/,$p'
+  fi
+}
+
+# A thing's lines in a whole diff, numbered as in the file now: lines
+# added and removed in the map's colours. A line removed just above it is
+# its own.
+lines_of() {
+  awk -v from="$1" -v to="$2" -v added="$ADDED" -v removed="$REMOVED" -v quiet="$QUIET" '
+    function inside(n) { return n >= from + 0 && (to == "" || n <= to + 0) }
+    /^@@/ { split($3, at, ","); n = substr(at[1], 2) - 1; next }
+    /^-/ { if (inside(n + 1)) printf "      \033[%sm%s\033[0m\n", removed, $0; next }
+    /^\\/ { next }
+    {
+      n++
+      if (!inside(n)) next
+      if (/^\+/) printf "\033[%sm%5d\033[0m \033[%sm%s\033[0m\n", quiet, n, added, $0
+      else printf "\033[%sm%5d\033[0m %s\n", quiet, n, $0
+    }
+  '
+}
+
 # The rows shown: each file, written (`file`) or planned (`plan`), marked
-# open or closed, and the methods of the open ones. While searching, every
-# row, so a search finds methods in closed files too.
+# open or closed, and the methods of the open ones. A file with nothing
+# listed in it has no mark: there is nothing to open. While searching,
+# every row, so a search finds methods in closed files too.
 rows() {
   local dir=$1 state=$2
   local all=0
 
   [[ $(cat "$state/mode") == all ]] && all=1
 
+  # The list is read twice: first for which files hold rows, then to show.
   awk -F'\t' -v OFS='\t' -v all="$all" -v opened="$state/open" '
     FILENAME == opened { open[$0] = 1; next }
+    FNR == 1 { pass++ }
+    pass == 1 { if ($2 != "file" && $2 != "plan") inside[$3] = 1; next }
     $2 == "file" || $2 == "plan" {
-      $1 = ((all || ($3 in open)) ? "▾ " : "▸ ") $1
+      $1 = (($3 in inside) ? ((all || ($3 in open)) ? "▾ " : "▸ ") : "  ") $1
       print
       next
     }
     all || ($3 in open)
-  ' "$state/open" "$dir/list"
+  ' "$state/open" "$dir/list" "$dir/list"
+}
+
+# Whether the list holds rows inside this file.
+has_inside() {
+  CM_PATH=$2 awk -F'\t' '
+    $3 == ENVIRON["CM_PATH"] && $2 != "file" && $2 != "plan" { found = 1; exit }
+    END { exit !found }
+  ' "$1/list"
 }
 
 # The cursor goes back to this file's row after the rows change.
@@ -139,7 +262,6 @@ set_options() {
     --bind 'ctrl-d:preview-half-page-down,ctrl-u:preview-half-page-up'
     --bind 'shift-down:preview-down,shift-up:preview-up'
     --bind 'focus:change-preview-label()'
-    --header $'Enter: open a file, or edit a method\nType: search · Esc: clear it, or close\nctrl-o: edit at the line · ctrl-r: refresh\nctrl-d ctrl-u shift-↑ shift-↓: scroll preview'
     --preview "$self --preview $d {2} {3} {4} {5} {6} {7} {8}"
     --preview-window 'right,60%'
   )
@@ -163,6 +285,12 @@ case ${1:-} in
 
   # No row under the cursor, as when a search matches nothing.
   [[ -z $kind ]] && exit 0
+
+  # A file with nothing listed in it has nothing to open, so Enter edits it,
+  # as it would a method.
+  if [[ ($kind == file || $kind == plan) && -z $query ]] && ! has_inside "$dir" "$path"; then
+    kind=item
+  fi
 
   if [[ $kind == file || $kind == plan ]]; then
     aim "$state" "$path"
@@ -259,6 +387,18 @@ esac
 
 pane=${1:-$(tmux display-message -p '#{pane_id}')}
 dir="$HOME/.cache/cc-code-map/${pane#%}"
+
+# The session the pane's folder points at, the one you last typed to
+# there, keeps its map in its own folder; a folder pointing nowhere holds
+# a map as the map kept them before sessions had their own.
+owner=
+[[ -r $dir/owner ]] && read -r owner <"$dir/owner"
+
+if [[ $owner =~ ^[A-Za-z0-9_-]+$ && -d $HOME/.cache/cc-code-map/sessions/$owner ]]; then
+  dir="$HOME/.cache/cc-code-map/sessions/$owner"
+fi
+
+colours_from "$dir"
 
 if ! command -v fzf >/dev/null 2>&1; then
   pause 'The code map popup needs fzf: https://github.com/junegunn/fzf'

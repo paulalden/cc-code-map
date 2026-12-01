@@ -80,11 +80,27 @@ check 'enter on no row does nothing' "$("$view" --enter "$dir" "$state" '' '' ''
 
 # A path with a backslash in it opens and closes like any other.
 slashed=$'/tmp/back\\slash/a.rb'
-"$view" --enter "$dir" "$state" file "$slashed" 1 '' >/dev/null
+odd="$work/odd"
+mkdir -p "$odd"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  'a.rb' file "$slashed" 1 a.diff a.rb '' '' \
+  '  + a 1' item "$slashed" 1 a.diff a '' 2 >"$odd/list"
+"$view" --enter "$odd" "$state" file "$slashed" 1 '' >/dev/null
 check 'a backslash path opens' "$(grep -cxF "$slashed" "$state/open")" 1
-"$view" --enter "$dir" "$state" file "$slashed" 1 '' >/dev/null
+"$view" --enter "$odd" "$state" file "$slashed" 1 '' >/dev/null
 check 'a backslash path closes' "$(grep -cxF "$slashed" "$state/open")" 0
 printf '%s\n' "$code/order.rb" >"$state/cursor"
+
+# A file with nothing listed in it: no mark, as there is nothing to open,
+# and Enter edits it instead.
+plain_file="$work/plain"
+mkdir -p "$plain_file"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  'notes.md  +3 −0' file "$code/notes.md" 1 n.diff notes.md '' '' >"$plain_file/list"
+check 'a file with nothing in it has no mark' \
+  "$("$view" --rows "$plain_file" "$state" | cut -f1 | plain)" '  notes.md  +3 −0'
+has 'enter on a file with nothing in it edits it' \
+  "$("$view" --enter "$plain_file" "$state" file "$code/notes.md" 1 '')" 'execute:'
 
 # Esc clears a search first, and only then closes.
 check 'esc clears a search' "$("$view" --esc 'tax')" 'clear-query'
@@ -178,13 +194,54 @@ out=$(PATH=$nobat "$BASH" "$view" --preview "$dir" item "$code/order.rb" 2 o.dif
 has 'without bat, code is numbered' "$out" '    2    def tax'
 check 'without bat, it stops at its end' "$(grep -c 'def total' <<<"$out")" 0
 out=$(PATH=$nobat "$BASH" "$view" --preview "$dir" file "$code/order.rb" 2 o.diff order.rb '' '')
-has 'without bat, the diff is coloured' "$out" $'\e[32m+  def tax\e[39m'
+has 'with no colours written, the diff is in the terminal green' "$out" $'\e[32m+  def tax\e[0m'
+
+# The map's colours, as the mod writes them: the diff and quiet text in
+# them; a value that is no escape's numbers is passed over.
+printf 'added=38;5;28\nremoved=38;5;29\nchanged=38;5;27\nquiet=38;2;97;109;133\nadded=;rm -rf\n' >"$dir/colours"
+out=$("$view" --preview "$dir" file "$code/order.rb" 2 o.diff order.rb '' '')
+has 'the diff is in the map colours: added' "$out" $'\e[38;5;28m+  def tax\e[0m'
+has 'the diff is in the map colours: removed' "$out" $'\e[38;5;29m-  def old\e[0m'
+has 'the diff is in the map colours: hunk header' "$out" $'\e[38;2;97;109;133m@@ -0,0 +1,5 @@\e[0m'
+has 'the legend is quiet' "$out" $'\e[38;2;97;109;133m+ added'
+find "$dir/colours" -delete
 has 'a planned row says so' \
   "$("$view" --preview "$dir" planned lib/report.rb 1 r.diff Report#total 'sums it' | plain)" \
   'Planned: not written yet.'
-has 'a file with no diff says so' \
+has 'a file with nothing to diff from says why' \
   "$("$view" --preview "$dir" file "$code/lib (old)/cart.rb" 1 c.diff cart.rb '' | plain)" \
-  'No changes kept for this file.'
+  "No diff to show: this session changed the file before the map kept a copy of it, and git doesn't track it."
+
+# A file whose changes the map didn't keep, in a repository: git's.
+repo="$work/repo"
+mkdir -p "$repo"
+git -C "$repo" init -q
+printf 'one\ntwo\n' >"$repo/a.txt"
+git -C "$repo" add a.txt
+git -C "$repo" -c user.name=t -c user.email=t@t commit -qm 'Add a.txt'
+out=$("$view" --preview "$dir" file "$repo/a.txt" 1 none.diff a.txt '' | plain)
+has "with nothing uncommitted, git's last commit" "$out" "Its last commit, "
+has "with nothing uncommitted, the last commit's lines" "$out" '+two'
+printf 'one\n2\n' >"$repo/a.txt"
+out=$("$view" --preview "$dir" file "$repo/a.txt" 1 none.diff a.txt '' | plain)
+has "git's changes not yet committed" "$out" "Git's changes not yet committed:"
+has "git's changes, their lines" "$out" $'-two\n+2'
+
+# With this session's copy of the file as it was: the whole change, in one
+# diff, and a thing's lines with their changes marked in them.
+printf 'class Order\n  def total\n    3\n  end\nend\n' >"$dir/o.before"
+out=$("$view" --preview "$dir" file "$code/order.rb" 1 o.diff order.rb '' | plain)
+has "a file's diff is from its copy" "$out" $'@@ -1,5 +1,9 @@\n class Order\n+  def tax'
+check "a file's diff from its copy is not the kept one" "$(grep -c 'kept' <<<"$out")" 0
+out=$("$view" --preview "$dir" item "$code/order.rb" 2 o.diff Order#tax 'adds tax' 4 | plain)
+has 'a thing added is all added' "$out" $'    2 +  def tax\n    3 +    1\n    4 +  end'
+check 'a thing shows its lines alone' "$(grep -cE 'total|-    3' <<<"$out")" 0
+out=$("$view" --preview "$dir" item "$code/order.rb" 6 o.diff Order#total 'doubles it' 8 | plain)
+has 'a thing changed shows what went and what came' "$out" $'    6    def total\n      -    3\n    7 +    2\n    8    end'
+printf 'class Order\n  def tax\n    1\n  end\n\n  def total\n    2\n  end\nend\n' >"$dir/o.before"
+has 'a file the same as its copy has no changes' \
+  "$("$view" --preview "$dir" file "$code/order.rb" 1 o.diff order.rb '' | plain)" 'No changes to this file.'
+find "$dir/o.before" -delete
 
 # The popup itself, with a stand-in fzf in front of the real one.
 bin="$work/bin"
@@ -229,6 +286,17 @@ fake_fzf 1 2
 has 'an fzf error says so' "$(popup %9)" 'fzf stopped with an error (2)'
 
 has 'no map yet says so' "$(popup %8)" 'No code changed yet'
+
+# A pane's folder pointing at a session: that session's own folder is the
+# map shown, not what the pane's folder holds; pointing at none there, the
+# pane's own.
+mkdir -p "$HOME/.cache/cc-code-map/6" "$HOME/.cache/cc-code-map/sessions/s-1"
+cp "$dir/list" "$HOME/.cache/cc-code-map/6/list"
+printf 's-1\n' >"$HOME/.cache/cc-code-map/6/owner"
+fake_fzf 1 130
+has "the pane's folder points at a session's" "$(popup %6)" 'No code changed yet'
+printf 's-2\n' >"$HOME/.cache/cc-code-map/6/owner"
+check 'a session that has no folder leaves the pane its own' "$(popup %6)" ''
 
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]]

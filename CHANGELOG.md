@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.3.0 (2026-12-01)
+
+- **Browse the pane:** `/code-map`, or ctrl+x tab, gives the pane the keys.
+  n and p move between files, the one picked marked with a yellow ▶ on a
+  faint tint; d shows the file's diff, and j and k scroll it. The pane keeps the file in view itself.
+  If the pane can't take the keys, a toast says to press ctrl+x tab.
+- **`/code-map popup`** opens the popup, which `/code-map` did before. A
+  popup that fails to open always says so.
+- **Hints:** the pane's last row names its keys and the popup; a typo after
+  `/code-map` gets the command it was likely meant to be.
+- **Plans:** a Structure heading may be `### Plan structure` or a bold
+  `**Structure:**`, still read with no model call.
+- **Limits:** a file over 20,000 lines shows its counts alone; one line
+  longer than the diff keeps is cut to fit.
+- **Claude's own files are left out:** plans, memory and anything else
+  under `~/.claude/`, and its work in the temporary folders.
+- **Popup header:** gone, for room; the keys are in the README.
+- **Diffs kept before** under the older names, or in a pane's folder, are
+  found again.
+- **Colours:** Nord, as in cc-readable-transcript, each an option: green
+  added, red removed, yellow changed and the picked file's pointer, Nord
+  grey for quiet text in place of the terminal's dim, and a faint tint
+  behind the picked file. The popup uses them too.
+- **One diff per file:** all a session did to the file, from a copy of it
+  as it was before the session first changed it to the file now. The pane,
+  the popup and /walkthrough show it, and the counts come from it. Without
+  a copy: git's changes not yet committed, then the changes kept one by
+  one, then the last commit, each saying which; with none of those, why
+  there is no diff.
+- **A method's preview** marks what the session did to it in its code.
+- **Read again after each turn:** diffs, counts, items and lines, so Bash's
+  changes to a listed file show. Items are read from where the diff
+  starts, so the list and the diff agree: the session's copy, or for
+  git's diff, the last commit.
+- **Background sessions:** each session keeps its map in its own folder;
+  a pane's folder points at the session you last typed to there, and a
+  background session asks tmux for that pane. A session parked behind
+  another no longer shows its old map in the popup.
+- **Narrow pane:** the diff goes below the list, the pane's width.
+- **Pane background:** transparent, so your terminal's background shows
+  behind the pane as behind the transcript, not Claude Code's grey. It is
+  the `background` option.
+- **Method preview:** starts at the method's first line, with no
+  highlight bar that looked like a cursor.
+- **Short paths:** from the session's folder, else from the top of the
+  file's repository, named first when it isn't the session's.
+- **Scripts with no extension** are outlined by the program their first
+  line names, such as `#!/usr/bin/env bash`.
+- **Popup:** a file with nothing listed in it has no ▸, so it doesn't look
+  as if it opens; Enter opens it in your editor instead.
+
 ## 0.2.0 (2026-11-30)
 
 - **Popup:** under tmux, `/code-map` opens every file and method in a popup,

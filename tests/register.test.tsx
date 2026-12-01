@@ -16,19 +16,96 @@ type Answer = { deny?: string; isError?: boolean; staged?: boolean }
 type Setup = {
   answer?: () => Answer
   // What the small model replies to each ask, by what it was asked, and
-  // how long it takes.
+  // how long it takes, in all or by what it was asked.
   model?: (prompt: string) => string
-  modelMs?: number
+  modelMs?: number | ((prompt: string) => number)
+  // The pane is not given the keys when asked.
+  refusesFocus?: boolean
   // The small model gives no reply at all.
   modelRefuses?: boolean
   // Writing the popup's files fails.
   writesFail?: boolean
   // The plan ExitPlanMode answers with.
   plan?: string
+  // The folders that are repositories, each holding a .git.
+  repos?: string[]
   // The tmux pane Claude Code runs in; outside tmux when not given.
   pane?: string
   // How the command opening the popup ends.
   popup?: { exitCode: number; stderr: string }
+  // What git prints, by what it was asked.
+  git?: (argv: readonly string[]) => string
+  // A background session: no TMUX_PANE, and the pane tmux says you type in.
+  background?: { typedIn?: string }
+}
+
+// A patch as Claude Code returns one: hunks of changed lines, each with up
+// to 3 lines of context either side, numbered as in the file, from a
+// line-by-line longest common subsequence.
+const CONTEXT = 3
+
+const patchOf = (beforeText: string, afterText: string) => {
+  const before = beforeText === '' ? [] : beforeText.split('\n')
+  const after = afterText === '' ? [] : afterText.split('\n')
+  const common = Array.from({ length: before.length + 1 }, () => new Array<number>(after.length + 1).fill(0))
+
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    for (let j = after.length - 1; j >= 0; j -= 1) {
+      common[i]![j] =
+        before[i] === after[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!)
+    }
+  }
+
+  const ops: { mark: ' ' | '-' | '+'; text: string; old: number; now: number }[] = []
+  let i = 0
+  let j = 0
+
+  while (i < before.length || j < after.length) {
+    if (i < before.length && j < after.length && before[i] === after[j]) {
+      ops.push({ mark: ' ', text: before[i]!, old: i, now: j })
+      i += 1
+      j += 1
+    } else if (i < before.length && (j >= after.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
+      ops.push({ mark: '-', text: before[i]!, old: i, now: j })
+      i += 1
+    } else {
+      ops.push({ mark: '+', text: after[j]!, old: i, now: j })
+      j += 1
+    }
+  }
+
+  // Changed ops, each with its context, gathered into hunks where they meet.
+  const near = ops.map((_, at) =>
+    ops.slice(Math.max(at - CONTEXT, 0), at + CONTEXT + 1).some(op => op.mark !== ' '),
+  )
+  const hunks: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }[] = []
+  let current: (typeof ops)[number][] = []
+
+  ops.forEach((op, at) => {
+    if (near[at]) {
+      current.push(op)
+    } else if (current.length > 0) {
+      hunks.push(hunkOf(current))
+      current = []
+    }
+  })
+
+  if (current.length > 0) hunks.push(hunkOf(current))
+
+  return hunks
+}
+
+const hunkOf = (ops: { mark: ' ' | '-' | '+'; text: string; old: number; now: number }[]) => {
+  const oldLines = ops.filter(op => op.mark !== '+').length
+  const newLines = ops.filter(op => op.mark !== '-').length
+
+  return {
+    oldStart: oldLines === 0 ? ops[0]!.old : ops[0]!.old + 1,
+    oldLines,
+    newStart: newLines === 0 ? ops[0]!.now : ops[0]!.now + 1,
+    newLines,
+    lines: ops.map(op => `${op.mark}${op.text}`),
+  }
 }
 
 const USAGE = {
@@ -44,6 +121,9 @@ const engine = (on: On, setup: Setup = {}) => {
   const opened: string[] = []
   // The rows each open asked for.
   const sizes: number[] = []
+  const backgrounds: unknown[] = []
+  // The panes an open gave the keys to.
+  const focused: string[] = []
   const open = new Set<string>()
   const asked: string[] = []
   // What the mod writes for the popup, and the commands it runs.
@@ -53,7 +133,15 @@ const engine = (on: On, setup: Setup = {}) => {
   // What the mod sent to the debug log.
   const logs: string[] = []
 
-  mock.env(on, setup.pane ? { HOME: '/home/me', TMUX_PANE: setup.pane } : { HOME: '/home/me' })
+  mock.env(
+    on,
+    setup.pane
+      ? { HOME: '/home/me', TMUX: '/tmp/tmux-501/default,1,0', TMUX_PANE: setup.pane }
+      : setup.background
+        ? { HOME: '/home/me', CLAUDE_CODE_SESSION_KIND: 'bg' }
+        : { HOME: '/home/me' },
+  )
+  on('session.id', () => ({ value: SESSION }))
   on('fs.write', (_, e) => {
     if (setup.writesFail) return { deny: 'disk full' }
 
@@ -66,15 +154,47 @@ const engine = (on: On, setup: Setup = {}) => {
 
     return { value: undefined }
   })
+  // The mod's own files, else the code it maps.
   on('fs.read', (_, e) => {
-    const text = saved.get(e.path)
+    const text = saved.get(e.path) ?? disk.get(e.path)
 
     if (text === undefined) throw new Error(`no such file: ${e.path}`)
 
     return { value: text }
   })
+  on('fs.exists', (_, e) => ({
+    value: saved.has(e.path) || disk.has(e.path) || (setup.repos ?? []).some(repo => e.path === `${repo}/.git`),
+  }))
   on('process.run', (_, e) => {
     ran.push(e.argv)
+
+    const answered = (exitCode: number, stdout: string) => ({
+      value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    })
+
+    if (e.argv[0] === 'git') return answered(0, setup.git?.(e.argv) ?? '')
+
+    // diff -u, from the hunks patchOf makes.
+    if (e.argv[0] === 'diff') {
+      const [, , from = '', to = ''] = e.argv
+      const before = saved.get(from) ?? disk.get(from) ?? ''
+      const after = to === '/dev/null' ? '' : (saved.get(to) ?? disk.get(to) ?? '')
+
+      if (before === after) return answered(0, '')
+
+      // As diff reads lines: a last new line ends a line, not starts one.
+      const hunks = patchOf(before.replace(/\n$/, ''), after.replace(/\n$/, '')).map(
+        hunk => `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n${hunk.lines.join('\n')}`,
+      )
+
+      return answered(1, `--- ${from}\n+++ ${to}\n${hunks.join('\n')}\n`)
+    }
+
+    if (e.argv[0] === 'tmux' && e.argv[1] === 'display-message') {
+      const pane = setup.background?.typedIn
+
+      return pane === undefined ? answered(1, '') : answered(0, `${pane}\n`)
+    }
 
     const { exitCode, stderr } = setup.popup ?? { exitCode: 0, stderr: '' }
 
@@ -92,7 +212,10 @@ const engine = (on: On, setup: Setup = {}) => {
   on('ui.open', (_, e) => {
     opened.push(e.id)
     sizes.push(e.rows ?? 0)
+    backgrounds.push(e.backgroundColor)
     open.add(e.id)
+
+    if (e.focus && !setup.refusesFocus) focused.push(e.id)
 
     return { value: { isPlaced: true } }
   })
@@ -102,16 +225,20 @@ const engine = (on: On, setup: Setup = {}) => {
     return { value: undefined }
   })
   on('ui.panes', () => ({
-    value: [...open].map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })),
+    value: [...open].map(id => ({
+      id,
+      title: id,
+      isShown: true,
+      isFocused: focused.includes(id),
+      isPlaced: true,
+    })),
   }))
   on('model.complete', async (_, e) => {
     asked.push(e.prompt)
 
-    if (setup.modelMs) {
-      const ms = setup.modelMs
+    const ms = typeof setup.modelMs === 'function' ? setup.modelMs(e.prompt) : (setup.modelMs ?? 0)
 
-      await new Promise<void>(resolve => setTimeout(resolve, ms))
-    }
+    if (ms > 0) await new Promise<void>(resolve => setTimeout(resolve, ms))
 
     if (setup.modelRefuses) {
       return { value: { isAnswered: false, reason: 'empty-reply', usage: USAGE } }
@@ -121,6 +248,7 @@ const engine = (on: On, setup: Setup = {}) => {
   })
   on('skill.prompt', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', (_, e) => {
     if (e.tool === 'ExitPlanMode') {
       return { result: { plan: setup.plan ?? null, isAgent: false } }
@@ -144,6 +272,8 @@ const engine = (on: On, setup: Setup = {}) => {
         filePath: path,
         content: after,
         originalFile,
+        // Claude Code's Write of a new file carries no patch.
+        structuredPatch: originalFile === null ? [] : patchOf(before, after),
       }
     } else {
       const oldString = String(input.old_string)
@@ -161,35 +291,22 @@ const engine = (on: On, setup: Setup = {}) => {
         replaceAll: input.replace_all === true,
         userModified: false,
         staged,
+        structuredPatch: patchOf(before, after),
       }
     }
-
-    const removed = before === '' ? [] : before.split('\n')
-    const added = after.split('\n')
-    const kept = removed.filter(line => added.includes(line))
-    result.structuredPatch = [
-      {
-        oldStart: 1,
-        oldLines: removed.length,
-        newStart: 1,
-        newLines: added.length,
-        lines: [
-          ...removed.filter(line => !kept.includes(line)).map(line => `-${line}`),
-          ...added.filter(line => !kept.includes(line)).map(line => `+${line}`),
-        ],
-      },
-    ]
 
     if (!isError && !staged) disk.set(path, after)
 
     return isError ? { result: 'failed', isError: true } : { result }
   })
 
-  return { disk, opened, sizes, asked, saved, ran, toasts, logs }
+  return { disk, opened, sizes, backgrounds, focused, asked, saved, ran, toasts, logs }
 }
 
-// The popup's folder for pane %7.
-const CACHE = '/home/me/.cache/cc-code-map/7'
+// The session's id, its own folder, and the folder of pane %7.
+const SESSION = 'session-1'
+const CACHE = `/home/me/.cache/cc-code-map/sessions/${SESSION}`
+const PANE_DIR = '/home/me/.cache/cc-code-map/7'
 
 // The popup's list, each line's fields by tab, colours left out.
 const listed = (saved: ReadonlyMap<string, string>): string[][] =>
@@ -237,9 +354,25 @@ const PANE = {
 } as const
 
 type Drawing = {
-  findAll: (query: { type?: string }) => Promise<{ text: string }[]>
+  findAll: (query: { type?: string }) => Promise<
+    {
+      text: string
+      props: { bold?: boolean; color?: string; backgroundColor?: string; hotkey?: string }
+    }[]
+  >
+  press: (target: { key: string }) => Promise<unknown>
   unmount: () => Promise<void>
 }
+
+// The file the pane's keys are on: its name, bold on the picked tint.
+const highlighted = async (ui: Drawing): Promise<string[]> =>
+  (await ui.findAll({ type: 'Text' }))
+    .filter(found => found.props.bold && found.props.backgroundColor !== undefined)
+    .map(found => found.text)
+
+// The letters the pane's Buttons are pressed by, in order.
+const hotkeys = async (ui: Drawing): Promise<string[]> =>
+  (await ui.findAll({ type: 'Button' })).map(found => found.props.hotkey ?? '')
 
 // The pane's rows as text, each Text's words in order.
 const drawn = async (ui: Drawing): Promise<string> =>
@@ -553,10 +686,10 @@ test('the pane grows for the file changed last to fit, with its lines, to 16 row
   expect(sizes[sizes.length - 1]).toBe(16)
 })
 
-const codeMap = ($: Commands) =>
+const codeMap = ($: Commands, args = '') =>
   $.command.run({
     command: 'code-map',
-    args: '',
+    args,
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 160 },
   })
@@ -576,12 +709,12 @@ const diffName = (path: string): string => {
   return `${djb.toString(16).padStart(8, '0')}${fnv.toString(16).padStart(8, '0')}.diff`
 }
 
-test('under tmux, /code-map opens the popup over this pane', async ($, on) => {
+test('under tmux, /code-map popup opens the popup over this pane', async ($, on) => {
   const { ran } = engine(on, { pane: '%7' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
 
-  expect(await codeMap($)).toEqual({})
+  expect(await codeMap($, 'popup')).toEqual({})
   await settle()
 
   const popup = ran.find(argv => argv[1] === 'display-popup') ?? []
@@ -600,10 +733,19 @@ test('a popup that fails to open says why, in a toast', async ($, on) => {
     popup: { exitCode: 1, stderr: 'no current client\n' },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await codeMap($)
+  await codeMap($, 'popup')
   await settle()
 
   expect(toasts).toEqual(['Code map popup: no current client'])
+})
+
+test('a popup that fails with nothing said still says so', async ($, on) => {
+  const { toasts } = engine(on, { pane: '%7', popup: { exitCode: 1, stderr: '' } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await codeMap($, 'popup')
+  await settle()
+
+  expect(toasts).toEqual(['Code map popup: tmux stopped with 1'])
 })
 
 test('/code-map says so for an argument it does not know', async ($, on) => {
@@ -618,7 +760,7 @@ test('/code-map says so for an argument it does not know', async ($, on) => {
   })
 
   expect(reply).toEqual({
-    text: '/code-map doesn\'t know "panes". /code-map shows each change; /code-map hide and /code-map show hide or show the pane, and /code-map pane swaps.',
+    text: '/code-map doesn\'t know "panes". Did you mean /code-map pane? Try /code-map, /code-map popup, /code-map hide, /code-map show or /code-map pane.',
     isTextDisplayOnly: true,
   })
   // Neither the popup nor the pane.
@@ -701,19 +843,20 @@ test("a popup file that can't be written goes to the debug log, and the map goes
   expect(await walkthrough($)).toContain('  + Order#total (line 6)')
 })
 
-test('outside tmux, /code-map shows the map as text, to you alone', async ($, on) => {
+test('outside tmux, /code-map popup shows the map as text, to you alone', async ($, on) => {
   const { ran } = engine(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  expect(await codeMap($)).toEqual({ text: 'No code changed yet this session.', isTextDisplayOnly: true })
+  expect(await codeMap($, 'popup')).toEqual({ text: 'No code changed yet this session.', isTextDisplayOnly: true })
 
   await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
 
-  const shown = await codeMap($)
+  const shown = await codeMap($, 'popup')
 
   expect(shown.text).toContain('order.rb (+13 −0)')
   expect(shown.text).toContain('  + Order#total (line 6)')
-  expect(ran).toEqual([])
+  // No popup to open.
+  expect(ran.filter(argv => argv[0] === 'tmux')).toEqual([])
 })
 
 test("the popup's list holds every file open, with its diff and the newest marked", async ($, on) => {
@@ -734,8 +877,9 @@ test("the popup's list holds every file open, with its diff and the newest marke
 
   const rows = listed(saved)
 
-  // Shown, kind, path, line, diff, name, why.
-  expect(rows[0]?.slice(0, 4)).toEqual(['order.rb  +14 −1', 'file', `${CWD}/order.rb`, '1'])
+  // Shown, kind, path, line, diff, name, why. The counts are the file's
+  // whole change this session: new, so all its lines, added.
+  expect(rows[0]?.slice(0, 4)).toEqual(['order.rb  +13 −0', 'file', `${CWD}/order.rb`, '1'])
   // order.rb is not the newest, yet its things are listed too.
   // Eight fields on every line, as bin/code-map-view reads them by number.
   expect(rows.map(row => row.length)).toEqual(rows.map(() => 8))
@@ -815,23 +959,610 @@ test('a method added at the end of a class leaves the one before it alone', asyn
   expect(text).not.toContain(' a (line')
 })
 
-// Scrolling to the newest is the engine's, checked in a live session.
-test('every row is drawn when they outnumber the rows shown', async ($, on) => {
-  engine(on)
+// Texts by colour: what each colour paints.
+const painted = async (ui: Drawing): Promise<Record<string, string[]>> => {
+  const out: Record<string, string[]> = {}
+
+  for (const found of await ui.findAll({ type: 'Text' })) {
+    const colour = found.props.color ?? 'plain'
+
+    out[colour] = [...(out[colour] ?? []), found.text]
+  }
+
+  return out
+}
+
+test('the map is drawn in Nord: green added, red removed, yellow changed, grey the rest', async ($, on) => {
+  const { disk, backgrounds } = engine(on)
+  disk.set(`${CWD}/order.rb`, ORDER)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
-  await $.tool.call({
-    tool: 'Write',
-    file_path: `${CWD}/cart.rb`,
-    content: 'class Cart\n  def a\n  end\n\n  def b\n  end\n\n  def c\n  end\nend\n',
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+
+  const ui = await $.ui.mount(PANE)
+  const colours = await painted(ui)
+
+  expect(colours['#a3be8c']).toEqual([' +1'])
+  expect(colours['#bf616a']).toEqual([' −1'])
+  expect(colours['#ebcb8b']).toEqual(['  ~ '])
+  expect(colours['#616d85']).toContain(' 6')
+  // No terminal dim anywhere: it is not Nord's grey.
+  expect((await ui.findAll({ type: 'Text' })).some(found => 'dimColor' in found.props)).toBe(false)
+  // Behind the pane, nothing: your terminal's own background, not Claude
+  // Code's grey.
+  expect(backgrounds.length).toBeGreaterThan(0)
+  expect([...new Set(backgrounds)]).toEqual(['transparent'])
+  await ui.unmount()
+})
+
+test('the pane background is an option too', { options: { background: 'ansi256(17)' } }, async ($, on) => {
+  const { backgrounds } = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.command.run({
+    command: 'code-map',
+    args: 'pane',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 160 },
+  })
+  await $.command.run({
+    command: 'code-map',
+    args: 'show',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 160 },
   })
 
+  expect(backgrounds.length).toBeGreaterThan(1)
+  expect([...new Set(backgrounds)]).toEqual(['ansi256(17)'])
+})
+
+test(
+  "each colour is an option, which your terminal's own palette entries can fill",
+  { options: { added: 'ansi256(28)', removed: 'ansi256(29)', changed: 'ansi256(27)', quiet: 'ansi256(21)', picked: 'not a colour' } },
+  async ($, on) => {
+    const { disk, saved } = engine(on, { pane: '%7' })
+    disk.set(`${CWD}/order.rb`, ORDER)
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+    await settle()
+
+    const focusedPane = { ...PANE, props: { ...PANE.props, isFocused: true } }
+    const ui = await $.ui.mount(focusedPane)
+    const colours = await painted(ui)
+
+    expect(colours['ansi256(28)']).toEqual([' +1'])
+    expect(colours['ansi256(27)']).toContain('▶ ')
+    // A value that is not a colour: the default, which under tmux is the
+    // grey Claude Code puts behind your messages, the nearest 256 colour
+    // to the default being a light grey.
+    expect((await ui.findAll({ type: 'Text' })).find(found => found.text === 'order.rb')?.props.backgroundColor).toBe(
+      'ansi256(237)',
+    )
+    await ui.unmount()
+
+    // The popup's list and its own colours, as the terminal's escapes.
+    expect(saved.get(`${CACHE}/list`)).toContain('\x1b[38;5;28m+1\x1b[39m')
+    expect(saved.get(`${CACHE}/colours`)).toBe('added=38;5;28\nremoved=38;5;29\nchanged=38;5;27\nquiet=38;5;21\n')
+  },
+)
+
+const TURN_ENDED = { reason: 'answer', answer: '', durationMs: 1, isAborted: false, turnId: 'turn-1' } as const
+
+test('a background session shows its map in the pane you type to it from', async ($, on) => {
+  const { saved, ran } = engine(on, { background: { typedIn: '%233' } })
+  const folder = '/home/me/.cache/cc-code-map/233'
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await settle()
+
+  // Its map is in its own folder from the start; no pane is pointed at it
+  // until you type to it: not by a prompt that comes from elsewhere, while
+  // you may be in another pane.
+  expect(listed(saved).map(row => row[0])).toContain('a.rb  +2 −0')
+  await $.prompt.submit({ text: 'The hour is up', wait: false, origin: { kind: 'scheduled-trigger' } })
+  await settle()
+  expect(saved.has(`${folder}/owner`)).toBe(false)
+  expect(ran.filter(argv => argv[0] === 'tmux')).toEqual([])
+
+  await $.prompt.submit({ text: 'Go on', wait: false, origin: { kind: 'composer' } })
+  await settle()
+
+  expect(ran).toContainEqual(['tmux', 'display-message', '-p', '#{pane_id}'])
+  expect(saved.get(`${folder}/owner`)).toBe(`${SESSION}\n`)
+
+  // And /code-map popup opens there.
+  await codeMap($, 'popup')
+  await settle()
+
+  const popup = ran.find(argv => argv[0] === 'tmux' && argv[1] === 'display-popup')
+
+  expect(popup?.slice(popup.indexOf('-t'), popup.indexOf('-t') + 2)).toEqual(['-t', '%233'])
+})
+
+test("a session's start leaves a pane another session was pointed at; typing to it takes the pane", async ($, on) => {
+  const { saved } = engine(on, { pane: '%7' })
+  saved.set(`${PANE_DIR}/owner`, 'another-session\n')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+
+  expect(saved.get(`${PANE_DIR}/owner`)).toBe('another-session\n')
+
+  await $.prompt.submit({ text: 'Go on', wait: false, origin: { kind: 'composer' } })
+  await settle()
+
+  expect(saved.get(`${PANE_DIR}/owner`)).toBe(`${SESSION}\n`)
+})
+
+test("a file's diff is all this session did to it, Bash's changes too, read again when a turn ends", async ($, on) => {
+  const { disk, saved } = engine(on, { pane: '%7' })
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+
+  // The file as it was, kept once.
+  expect(saved.get(`${CACHE}/${diffName(`${CWD}/order.rb`).replace(/\.diff$/, '.before')}`)).toBe(ORDER)
+
+  // Bash adds a method above the others, and puts the price back.
+  disk.set(
+    `${CWD}/order.rb`,
+    ORDER.replace('class Order\n', 'class Order\n  def tax\n    0\n  end\n\n'),
+  )
+  await $.turn.complete(TURN_ENDED)
+  await settle()
+
+  const rows = listed(saved)
+
+  // Counts from the whole change: four lines added, the price as it was.
+  expect(rows[0]?.slice(0, 2)).toEqual(['order.rb  +4 −0', 'file'])
+  // What it did, read again: tax added; total, put back, no longer
+  // changed; each where it now stands.
+  expect(rows.filter(row => row[1] === 'item').map(row => [row[5], row[3]])).toEqual([['Order#tax', '2']])
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
+
+  await ui.press({ key: 'diff' })
+  expect(await drawn(ui)).toContain('+  def tax|+    0|+  end|')
+  expect(await drawn(ui)).not.toContain('@price * 3')
+  await ui.unmount()
+})
+
+test("with no copy of a file, its list is read from git's last commit, where git's diff starts", async ($, on) => {
+  const { disk, saved } = engine(on, {
+    pane: '%7',
+    git: argv =>
+      argv.includes('show')
+        ? ORDER
+        : argv.includes('diff')
+          ? '--- a/order.rb\n+++ b/order.rb\n@@ -1,3 +1,7 @@\n class Order\n+  def tax\n'
+          : '',
+  })
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+  saved.delete(`${CACHE}/${diffName(`${CWD}/order.rb`).replace(/\.diff$/, '.before')}`)
+
+  // Bash adds a method, and builds is gone; the commit is the file as it
+  // first was.
+  disk.set(
+    `${CWD}/order.rb`,
+    disk
+      .get(`${CWD}/order.rb`)!
+      .replace('class Order\n', 'class Order\n  def tax\n    0\n  end\n\n')
+      .replace('\n  def self.build\n    new(1)\n  end\n', ''),
+  )
+  await $.turn.complete(TURN_ENDED)
+  await settle()
+
+  expect(
+    listed(saved)
+      .filter(row => row[1] === 'item' || row[1] === 'removed')
+      .map(row => [(row[0] ?? '').trim().slice(0, 1), row[5]]),
+  ).toEqual([
+    ['+', 'Order#tax'],
+    ['~', 'Order#total'],
+    ['-', 'Order.build'],
+  ])
+})
+
+test('a session with no copy of a file still finds where each thing now stands when a turn ends', async ($, on) => {
+  const { disk, saved } = engine(on, { pane: '%7' })
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+  saved.delete(`${CACHE}/${diffName(`${CWD}/order.rb`).replace(/\.diff$/, '.before')}`)
+
+  // Two lines above everything, by Bash.
+  disk.set(`${CWD}/order.rb`, `# frozen_string_literal: true\n\n${disk.get(`${CWD}/order.rb`)}`)
+  await $.turn.complete(TURN_ENDED)
+  await settle()
+
+  expect(listed(saved).find(row => row[5] === 'Order#total')?.[3]).toBe('8')
+})
+
+test("diffs kept under the older name are found again when a session starts", async ($, on) => {
+  const { saved } = engine(on, { pane: '%7' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await settle()
+
+  // As a session the map followed before the name changed left it.
+  let hash = 5381
+
+  for (const code of [...`${CWD}/a.rb`].map(letter => letter.charCodeAt(0))) {
+    hash = ((hash * 33) ^ code) >>> 0
+  }
+
+  // In the pane's folder, before sessions had their own and a pane's an
+  // owner.
+  saved.delete(`${CACHE}/${diffName(`${CWD}/a.rb`)}`)
+  saved.delete(`${PANE_DIR}/owner`)
+  saved.set(`${PANE_DIR}/${hash.toString(16)}.diff`, '--- a/a.rb\n+++ b/a.rb\n@@ -0,0 +1,2 @@\n+def a\n+end\n')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+
+  expect(saved.get(`${CACHE}/${diffName(`${CWD}/a.rb`)}`)).toContain('+def a')
+  // The pane now points at this session.
+  expect(saved.get(`${PANE_DIR}/owner`)).toBe(`${SESSION}\n`)
+})
+
+test('a file with nothing to diff from says why, not that it has no changes', async ($, on) => {
+  const { disk, saved } = engine(on)
+  disk.set(`${CWD}/notes.md`, 'x\n')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  // A change with no patch: nothing kept for its diff.
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/notes.md`, old_string: 'x', new_string: 'x' })
+  await settle()
+  // No copy, as for a file changed before the map kept them; git has none.
+  saved.delete(`${CACHE}/${diffName(`${CWD}/notes.md`).replace(/\.diff$/, '.before')}`)
+  await $.turn.complete(TURN_ENDED)
+  await settle()
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
+
+  await ui.press({ key: 'diff' })
+  expect(await drawn(ui)).toContain(
+    "No diff to show: this session changed the file before the map kept a copy of it, and git doesn't track it.",
+  )
+  await ui.press({ key: 'diff' })
+  await ui.unmount()
+})
+
+test("where the map kept no diff, the pane shows git's, and says so", async ($, on) => {
+  const { disk, saved } = engine(on, {
+    git: argv => (argv.includes('diff') ? 'diff --git a/a.rb b/a.rb\nindex 1..2\n--- a/a.rb\n+++ b/a.rb\n@@ -1 +1 @@\n-old\n+new\n' : ''),
+  })
+  disk.set(`${CWD}/a.rb`, 'x\n')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  // A change with no patch: nothing kept for its diff.
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/a.rb`, old_string: 'x', new_string: 'x' })
+  await settle()
+  // No copy of the file as it was, as for a session the map followed
+  // before it kept one; the map read again at the turn's end.
+  saved.delete(`${CACHE}/${diffName(`${CWD}/a.rb`).replace(/\.diff$/, '.before')}`)
+  await $.turn.complete({ reason: 'answer', answer: '', durationMs: 1, isAborted: false, turnId: 'turn-1' })
+  await settle()
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
+
+  await ui.press({ key: 'diff' })
+  expect(await drawn(ui)).toContain("Git's changes not yet committed:|@@ -1 +1 @@|-old|+new|")
+  await ui.press({ key: 'diff' })
+  await ui.unmount()
+})
+
+test('rows past the room are left out, from just above the open file', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const name of ['a', 'b', 'c', 'd']) {
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/${name}.rb`, content: `def ${name}\nend\n` })
+  }
+
+  // Room for 3 rows and the keys': the file before, the open file, its
+  // method.
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 4 } } })
   const text = await drawn(ui)
 
-  expect(text).toContain('order.rb')
-  expect(text).toContain('Cart|')
-  expect(text).toContain('Cart#c')
+  expect(text).toMatch(/^▸ \|c\.rb\| 1 change\| \+2\| −0\|▾ \|d\.rb\| \+2\| −0\|  \+ \|d\| 1\|/)
+  expect(text).not.toContain('a.rb')
+  await ui.unmount()
+})
+
+test('in a narrow pane, as docked beside the transcript, the diff is below the list, the full width', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/${name}.txt`, content: `${name}\n` })
+  }
+
+  await $.tool.call({
+    tool: 'Write',
+    file_path: `${CWD}/h.txt`,
+    content: `${Array.from({ length: 30 }, (_, at) => `line ${at}`).join('\n')}\n`,
+  })
+
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, isFocused: true, bodyColumns: 60, scroll: { offset: 0, bodyRows: 21 } },
+  })
+
+  await ui.press({ key: 'diff' })
+
+  const text = await drawn(ui)
+
+  // Of 20 rows, the list keeps 7, from just above the picked file; a rule;
+  // then the diff, every row left.
+  expect(text).toMatch(/^▸ \|b\.txt\|[^─]*▸ \|g\.txt\|[^─]*▶ \|h\.txt\|[^─]*\|─{60}\|@@ -0,0 \+1,30 @@\|\+line 0\|/)
+  expect(text).not.toContain('|a.txt|')
+  expect(text).toContain('|+line 10|')
+  expect(text).not.toContain('|+line 11|')
+  // Stacked, not side by side: the list is the pane's width.
+  const boxes = (await ui.findAll({ type: 'Box' })) as unknown as { props: { flexDirection?: string } }[]
+
+  expect(boxes.some(box => box.props.flexDirection === 'column')).toBe(true)
+  await ui.unmount()
+})
+
+test('in the pane, n and p move the highlight, d shows its diff, j and k scroll it', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.tool.call({
+    tool: 'Write',
+    file_path: `${CWD}/b.rb`,
+    content: `${Array.from({ length: 30 }, (_, at) => `# line ${at}`).join('\n')}\n`,
+  })
+
+  // Wide: the diff beside the list.
+  const focusedPane = {
+    ...PANE,
+    props: { ...PANE.props, isFocused: true, bodyColumns: 160, scroll: { offset: 0, bodyRows: 9 } },
+  }
+  const ui = await $.ui.mount(focusedPane)
+
+  // The keys, as Buttons pressed by their letters; the file changed last
+  // highlighted.
+  expect(await hotkeys(ui)).toEqual(['n', 'p', 'd'])
+  expect(await drawn(ui)).toMatch(/Esc: back$/)
+  expect(await highlighted(ui)).toEqual(['b.rb'])
+
+  await ui.press({ key: 'previous' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  // p at the top stays there.
+  await ui.press({ key: 'previous' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  await ui.press({ key: 'next' })
+  expect(await highlighted(ui)).toEqual(['b.rb'])
+
+  // d: b.rb's diff beside the list, its first 8 lines, then j and k.
+  await ui.press({ key: 'diff' })
+  expect(await drawn(ui)).toContain('@@ -0,0 +1,30 @@|+# line 0|')
+  expect(await hotkeys(ui)).toEqual(['n', 'p', 'd', 'j', 'k'])
+  await ui.press({ key: 'down' })
+  expect(await drawn(ui)).toContain('+# line 3|')
+  expect(await drawn(ui)).not.toContain('+# line 2|')
+  await ui.press({ key: 'up' })
+  expect(await drawn(ui)).toContain('+# line 0|')
+
+  // On to a.rb: its own diff, from its top.
+  await ui.press({ key: 'previous' })
+  expect(await drawn(ui)).toContain('+def a|')
+  await ui.unmount()
+
+  // Not focused: no highlight, no diff though it is on, and how to give
+  // the pane the keys.
+  const resting = await $.ui.mount(PANE)
+
+  expect(await drawn(resting)).not.toContain('+def a|')
+  expect(await highlighted(resting)).toEqual([])
+  expect(await drawn(resting)).toMatch(/\/code-map or ctrl\+x tab: browse/)
+  await resting.unmount()
+})
+
+test('/code-map moves the keys into the pane', async ($, on) => {
+  const { opened, focused } = engine(on, { pane: '%7' })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+
+  expect(await codeMap($)).toEqual({})
+  expect(focused).toEqual([])
+  // A moment after: the prompt that ran it is empty again.
+  await clock.advance(300)
+
+  expect(opened.length).toBeGreaterThan(0)
+  expect(focused).toEqual(['code-map'])
+})
+
+test('/code-map says how to browse when the pane is not given the keys', async ($, on) => {
+  const { toasts } = engine(on, { pane: '%7', refusesFocus: true })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await codeMap($)
+  await clock.advance(300)
+
+  expect(toasts).toEqual(['Code map: press ctrl+x tab to browse it.'])
+})
+
+test("a later change's line is not replaced by a slower reply about an earlier one", async ($, on) => {
+  const { disk } = engine(on, {
+    // The first change's reply comes last.
+    model: prompt => (prompt.includes('+    @price * 4') ? '{"Order#total": "second"}' : '{"Order#total": "first"}'),
+    modelMs: prompt => (prompt.includes('+    @price * 4') ? 0 : 30),
+  })
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 3', new_string: '@price * 4' })
+  await new Promise<void>(resolve => setTimeout(resolve, 60))
+
+  expect(await walkthrough($)).toContain('  ~ Order#total (line 6): second')
+})
+
+test('the map keeps its newest 200 files, and a file its first 100 things', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (let at = 0; at < 201; at += 1) {
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/f${at}.txt`, content: 'x\n' })
+  }
+
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/many.rb`, content: methods(105) })
+
+  const text = await walkthrough($)
+
+  expect(text).not.toContain('f0.txt')
+  expect(text).not.toContain('f1.txt')
+  expect(text).toContain('f2.txt')
+  expect(text.split('\n').filter(line => /^ {2}\+ Cart/.test(line)).length).toBe(100)
+})
+
+test("a plan's Structure heading may be bold, or name more than Structure", async ($, on) => {
+  const setup: { plan: string; pane: string } = { plan: '', pane: '%7' }
+  const { asked, saved } = engine(on, setup)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const heading of ['**Structure:**', '### Plan structure', '## Structure:']) {
+    setup.plan = `# Plan\n\n${heading}\n\n- \`lib/a.rb\`: a\n  - \`+ A#go\`: goes\n`
+    await $.tool.call({ tool: 'ExitPlanMode' })
+    await settle()
+
+    expect(listed(saved).map(row => row[5])).toEqual(['lib/a.rb', 'A#go'])
+  }
+
+  expect(asked).toEqual([])
+})
+
+test("two changes far apart in a file are two hunks in the popup's diff, at their lines", async ($, on) => {
+  const { disk, saved } = engine(on, { pane: '%7' })
+  const lines = Array.from({ length: 40 }, (_, at) => `line ${at + 1}`)
+  disk.set(`${CWD}/notes.txt`, `${lines.join('\n')}\n`)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({
+    tool: 'Write',
+    file_path: `${CWD}/notes.txt`,
+    content: `${lines.map(line => (line === 'line 5' || line === 'line 30' ? `${line}!` : line)).join('\n')}\n`,
+  })
+  await settle()
+
+  const diff = saved.get(`${CACHE}/${diffName(`${CWD}/notes.txt`)}`) ?? ''
+
+  expect(diff.match(/^@@ .* @@$/gm)).toEqual(['@@ -2,7 +2,7 @@', '@@ -27,7 +27,7 @@'])
+  expect(diff).toContain('-line 30\n+line 30!')
+})
+
+test('one line longer than the diff keeps is cut to fit', async ($, on) => {
+  const { saved } = engine(on, { pane: '%7' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/blob.txt`, content: `${'x'.repeat(250_000)}\n` })
+  await settle()
+
+  const diff = saved.get(`${CACHE}/${diffName(`${CWD}/blob.txt`)}`) ?? ''
+
+  expect(diff.length).toBeLessThan(200_100)
+  expect(diff).toContain('@@ earlier lines left out @@')
+})
+
+test('a file over 20,000 lines shows its counts alone', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const methodsOf = (count: number) =>
+    `${Array.from({ length: count }, (_, at) => `def m${at}\nend\n`).join('')}`
+
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/big.rb`, content: methodsOf(10_001) })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/small.rb`, content: methodsOf(2) })
+
+  const text = await walkthrough($)
+
+  // Counts, and not one method under it.
+  expect(text).toMatch(/^big\.rb \(\+20002 −0\)\nsmall\.rb/m)
+  expect(text).toContain('small.rb (+4 −0)\n  + m0 (line 1)')
+})
+
+test("/walkthrough is given at most about 16,000 characters of diffs, the newest file's first", async ($, on) => {
+  engine(on, { pane: '%7' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const filler = (name: string) => `${Array.from({ length: 300 }, (_, at) => `# ${name} line ${at}`).join('\n')}\n`
+
+  for (const name of ['old', 'mid', 'new']) {
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/${name}.txt`, content: filler(name).repeat(4) })
+  }
+
+  await settle()
+
+  const text = await walkthrough($)
+  const diffs = text.slice(text.indexOf('The changes, as diffs, in the same order:'))
+
+  // Each file's diff is cut to 4,000 characters; all of them to 16,000.
+  expect(diffs.length).toBeLessThan(16_000 + 500)
+  expect(diffs).toContain('new.txt:')
+  expect(diffs).toContain('…\n```')
+})
+
+test("Claude's own files, its plans, memory and scratchpad, are left out", async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const path of [
+    '/home/me/.claude/plans/plan.md',
+    '/home/me/.claude/projects/-work/memory/MEMORY.md',
+    '/private/tmp/claude-502/-work/abc/scratchpad/notes.txt',
+    '/tmp/claude-502/-work/abc/scratchpad/run.sh',
+    // Work of Claude's own in macOS's temporary folder.
+    '/var/folders/gy/abc/T/copy.123/lib/a.rb',
+    '/private/var/folders/gy/abc/T/copy.123/lib/b.rb',
+  ]) {
+    await $.tool.call({ tool: 'Write', file_path: path, content: 'x\n' })
+  }
+
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+
+  const text = await walkthrough($)
+
+  expect(text).toContain('a.rb (+2 −0)')
+  expect(text).not.toContain('.claude')
+  expect(text).not.toContain('scratchpad')
+  expect(text).not.toContain('copy.123')
+})
+
+test('a session in a temporary folder still maps the files in it', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/tmp/try', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: '/tmp/try/a.rb', content: 'def a\nend\n' })
+  await $.tool.call({ tool: 'Write', file_path: '/tmp/other/b.rb', content: 'def b\nend\n' })
+
+  const text = await walkthrough($)
+
+  expect(text).toContain('a.rb (+2 −0)')
+  expect(text).not.toContain('b.rb')
+})
+
+test("each file is shown from the top of its repository, another repository's by name", async ($, on) => {
+  engine(on, { repos: [CWD, '/home/me/code/shop'] })
+  await $.session.start({ cwd: `${CWD}/app`, surface: 'terminal', isInteractive: true })
+
+  for (const path of [
+    `${CWD}/app/models/cart.rb`,
+    `${CWD}/lib/tax.rb`,
+    '/home/me/code/shop/lib/order.rb',
+    '/home/me/notes/today.md',
+  ]) {
+    await $.tool.call({ tool: 'Write', file_path: path, content: 'x\n' })
+  }
+
+  const ui = await $.ui.mount(PANE)
+  const labels = (await ui.findAll({ type: 'Text' }))
+    .map(found => found.text)
+    .filter(text => /\.(rb|md)$/.test(text))
+
+  // From the session's folder; from its repository's top; another
+  // repository by name; outside any, from your home.
+  expect(labels).toEqual(['models/cart.rb', 'lib/tax.rb', 'shop/lib/order.rb', '~/notes/today.md'])
   await ui.unmount()
 })
 
@@ -848,9 +1579,9 @@ test('the file changed last is open; the others are a row each', async ($, on) =
   expect(await drawn(ui)).toContain('▾ |cart.rb')
   expect(await drawn(ui)).toContain('Cart#add')
   expect(await drawn(ui)).not.toContain('Order#total')
-  // The last row says where the changes themselves are.
+  // The last row says how to browse them.
   expect(await drawn(ui)).toMatch(
-    /\|\/code-map: see each change · \/walkthrough: go through them · \/code-map hide$/,
+    /\|\/code-map or ctrl\+x tab: browse with n p d · \/code-map popup · \/walkthrough · \/code-map hide$/,
   )
   await ui.unmount()
 
@@ -1004,6 +1735,31 @@ test("a change too long for the popup's diff keeps its newest lines", async ($, 
   expect(diff).not.toContain('+line 0\n')
 })
 
+test('a script with no extension is outlined by the program its first line names', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({
+    tool: 'Write',
+    file_path: `${CWD}/bin/view`,
+    content: '#!/usr/bin/env bash\n\nhello() {\n  echo hi\n}\n',
+  })
+  await $.tool.call({
+    tool: 'Write',
+    file_path: `${CWD}/bin/tidy`,
+    content: '#!/usr/bin/env -S python3 -u\n\ndef tidy():\n    pass\n',
+  })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/bin/run`, content: '#!/bin/sh\nrun() {\n  :\n}\n' })
+  // No line naming a program: counts alone.
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/NOTES`, content: 'hello() {\n}\n' })
+
+  const text = await walkthrough($)
+
+  expect(text).toContain('bin/view (+5 −0)\n  + hello (line 3)')
+  expect(text).toContain('bin/tidy (+4 −0)\n  + tidy (line 3)')
+  expect(text).toContain('bin/run (+4 −0)\n  + run (line 2)')
+  expect(text).toMatch(/NOTES \(\+2 −0\)$/m)
+})
+
 test('a definition is still found after a line too long to read', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -1103,11 +1859,12 @@ test('a new session under tmux tidies the popup folders', async ($, on) => {
   const base = '/home/me/.cache/cc-code-map'
 
   expect(ran.filter(argv => argv[0] === 'find')).toEqual([
-    // Its own folder's diffs, from a session before in this pane.
-    ['find', CACHE, '-maxdepth', '1', '-type', 'f', '-name', '*.diff', '-delete'],
-    // Any pane's diffs untouched for 30 days; never a list, as its
-    // session may only be idle.
+    // Any pane's diffs untouched for 30 days, from before sessions had
+    // their own folders; never a list, as its session may only be idle.
     ['find', base, '-mindepth', '2', '-maxdepth', '2', '-type', 'f', '-name', '*.diff', '-mtime', '+30', '-delete'],
+    // A session's files untouched for 30 days, then its folder if empty.
+    ['find', `${base}/sessions`, '-mindepth', '2', '-maxdepth', '2', '-type', 'f', '-mtime', '+30', '-delete'],
+    ['find', `${base}/sessions`, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '-empty', '-delete'],
   ])
 })
 

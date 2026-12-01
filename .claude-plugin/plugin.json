@@ -1,7 +1,7 @@
 {
   "name": "cc-code-map",
-  "version": "0.2.0",
-  "description": "A pane listing the files Claude changes, and the classes and methods each change adds, changes or removes; under tmux, a popup with each change",
+  "version": "0.3.0",
+  "description": "A pane listing the files Claude changes and the classes and methods each change touches, browsable with each file's diff beside it",
   "author": {
     "name": "Paul Alden"
   },
@@ -13,6 +13,42 @@
       "title": "One line per change",
       "description": "Under each changed method, a line on what the change did and why, written by Haiku: one small model call per change, and one for a plan with no Structure section, added to the session's cost. Off, the mod makes no model calls.",
       "default": true
+    },
+    "added": {
+      "type": "string",
+      "title": "Added colour",
+      "description": "The + mark, the lines added and a diff's added lines. A hex code, a colour name or ansi256(N).",
+      "default": "#a3be8c"
+    },
+    "removed": {
+      "type": "string",
+      "title": "Removed colour",
+      "description": "The - mark, the lines removed and a diff's removed lines. A hex code, a colour name or ansi256(N).",
+      "default": "#bf616a"
+    },
+    "changed": {
+      "type": "string",
+      "title": "Changed colour",
+      "description": "The ~ mark, and the pointer on the file the pane's keys are on. A hex code, a colour name or ansi256(N).",
+      "default": "#ebcb8b"
+    },
+    "quiet": {
+      "type": "string",
+      "title": "Quiet colour",
+      "description": "Each change's line, planned rows, counts, line numbers and hints. A hex code, a colour name or ansi256(N).",
+      "default": "#616d85"
+    },
+    "picked": {
+      "type": "string",
+      "title": "Picked tint",
+      "description": "Behind the file the pane's keys are on. A hex code, a colour name or ansi256(N).",
+      "default": "#343942"
+    },
+    "background": {
+      "type": "string",
+      "title": "Pane background",
+      "description": "Behind the whole pane. transparent lets your terminal's background show through; or a hex code, a colour name or ansi256(N).",
+      "default": "transparent"
     }
   }
 }

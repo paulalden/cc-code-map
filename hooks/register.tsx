@@ -6,8 +6,12 @@ import type { MapFile, MapItem, PlanFile, PlanItem } from '../types'
 const PANE = 'code-map'
 const TITLE = 'Code map'
 const COMMAND = 'code-map'
-// What /code-map takes after it, for the pane.
+// What /code-map takes after it: for the pane, and for the popup.
 const PANE_ARGS = ['hide', 'show', 'pane']
+const ARGS = ['', 'popup', ...PANE_ARGS]
+// How long after /code-map the keys move into the pane: once the prompt
+// that ran it is empty again.
+const FOCUS_DELAY_MS = 300
 const WALKTHROUGH = 'cc-code-map:walkthrough'
 
 // Above the prompt, the pane asks for this many rows, not a third of the
@@ -15,6 +19,13 @@ const WALKTHROUGH = 'cc-code-map:walkthrough'
 // Docked beside a fullscreen transcript, it takes the dock's height.
 const ROWS = 8
 const MAX_ROWS = 16
+// A pane at least this wide has the diff beside the list; narrower, as
+// docked beside the transcript, below it, the width of the pane.
+const SIDE_BY_SIDE_COLUMNS = 120
+// Below the list, the list keeps this share of the rows, and at least the
+// fewest.
+const LIST_SHARE = 0.35
+const LIST_ROWS = 3
 
 // The session's files, oldest first, and each file's items. Capped, as
 // state is kept whole.
@@ -33,8 +44,10 @@ const ASKED_KEPT = 3
 const MAX_WHY = 120
 
 // A definition is found by its first line, which is never this long: a
-// longer line is skipped, as the patterns slow on one.
+// longer line is skipped, as the patterns slow on one. A file longer than
+// the most lines is not outlined: the outline takes time with its length.
 const MAX_DEFINITION = 400
+const MAX_OUTLINE_LINES = 20_000
 
 // The popup: the script tmux runs in it, and the most of one file's
 // changes it keeps.
@@ -46,6 +59,8 @@ const MAX_WALKTHROUGH_DIFF = 4000
 const MAX_WALKTHROUGH_DIFFS = 16_000
 // How long a popup may stay open: the call that opens it lasts as long.
 const POPUP_MS = 600_000
+// How long tmux may take to say which pane you are typing in.
+const TMUX_MS = 3_000
 
 const files = atom({ plugin: 'cc-code-map', key: 'files' } as const, [], {
   shape: 'files-1',
@@ -230,14 +245,43 @@ const BY_NAME: Record<string, Language> = {
   '.bashrc': SHELL,
 }
 
-const languageOf = (path: string): Language | undefined => {
+// A script with no extension, by the program its first line names.
+const BY_PROGRAM: Record<string, Language> = {
+  bash: SHELL,
+  sh: SHELL,
+  zsh: SHELL,
+  dash: SHELL,
+  ksh: SHELL,
+  ruby: RUBY,
+  python: PYTHON,
+  python3: PYTHON,
+  node: JS,
+  deno: JS,
+  bun: JS,
+  perl: PERL,
+  lua: LUA,
+}
+
+// `#!/usr/bin/env bash` names the program after env and any flags;
+// `#!/bin/sh`, first.
+const SHEBANG = /^#!\s*(\S+)((?:\s+-\S+)*)\s*(\S*)/
+
+const languageOf = (path: string, text = ''): Language | undefined => {
   const name = path.slice(path.lastIndexOf('/') + 1)
   const dot = name.lastIndexOf('.')
+  const byPath =
+    BY_NAME[name] ?? (dot > 0 ? BY_EXTENSION[name.slice(dot + 1).toLowerCase()] : undefined)
 
-  return (
-    BY_NAME[name] ??
-    (dot > 0 ? BY_EXTENSION[name.slice(dot + 1).toLowerCase()] : undefined)
-  )
+  if (byPath) return byPath
+
+  const shebang = SHEBANG.exec(text)
+
+  if (!shebang) return undefined
+
+  const first = shebang[1] ?? ''
+  const program = first.endsWith('/env') ? (shebang[3] ?? '') : first
+
+  return BY_PROGRAM[program.slice(program.lastIndexOf('/') + 1)]
 }
 
 type Definition = {
@@ -261,6 +305,10 @@ const CLOSER = /^\s*(?:\}|end)[\s;),]*$/
 
 const outline = (text: string, language: Language): Definition[] => {
   const lines = text.split('\n')
+
+  // Too long to outline quickly: counts alone, as for a language the map
+  // doesn't read.
+  if (lines.length > MAX_OUTLINE_LINES) return []
   const found: { at: number; indent: number; name: string; kind: Rule['kind'] }[] = []
   const holders: { indent: number; name: string }[] = []
 
@@ -307,34 +355,44 @@ const outline = (text: string, language: Language): Definition[] => {
   })
 
   const seen = new Map<string, number>()
+  // Each line's indent, worked out once; and the first line after a
+  // definition's own that passes a test, looking no further back.
+  const indents = lines.map(line => (/^\s*/.exec(line)?.[0] ?? '').length)
+  const firstAfter = (from: number, test: (line: string, at: number) => boolean): number => {
+    for (let at = from + 1; at < lines.length; at += 1) {
+      if (test(lines[at]!, at)) return at
+    }
+
+    return -1
+  }
+  const nextDefinition = (i: number, test: (later: (typeof found)[number]) => boolean): number => {
+    for (let later = i + 1; later < found.length; later += 1) {
+      if (test(found[later]!)) return found[later]!.at
+    }
+
+    return lines.length
+  }
 
   return found.map((one, i) => {
-    const after = found.slice(i + 1)
     const next =
       one.kind === 'holder'
-        ? (after[0]?.at ?? lines.length)
-        : (after.find(later => later.indent <= one.indent)?.at ?? lines.length)
+        ? nextDefinition(i, () => true)
+        : nextDefinition(i, later => later.indent <= one.indent)
     // Or where what holds it ends: a line indented less, such as a class's
     // closing `end`, or for a holder its own closing line. Else adding a
     // method at the end of a class would change the one before it.
-    const out = lines.findIndex(
+    const out = firstAfter(
+      one.at,
       (line, at) =>
-        at > one.at &&
         line.trim() !== '' &&
-        ((/^\s*/.exec(line)?.[0] ?? '').length < one.indent ||
-          (one.kind === 'holder' && (/^\s*/.exec(line)?.[0] ?? '').length === one.indent)),
+        (indents[at]! < one.indent || (one.kind === 'holder' && indents[at] === one.indent)),
     )
     // Or, for a member, at its own closing line, kept: `}` or `end` at its
     // indent. Else code after a function at the top of a file would count
     // as part of it.
     const closer =
       one.kind === 'member'
-        ? lines.findIndex(
-            (line, at) =>
-              at > one.at &&
-              (/^\s*/.exec(line)?.[0] ?? '').length === one.indent &&
-              CLOSER.test(line),
-          )
+        ? firstAfter(one.at, (line, at) => indents[at] === one.indent && CLOSER.test(line))
         : -1
     const end = Math.min(
       next,
@@ -526,6 +584,35 @@ const texts = (
   return { before, after }
 }
 
+// What one Edit or Write did: the file, its lines added and removed, and,
+// in a language the map reads, what it did to each definition and where
+// each now stands. A file's first line can name its language.
+const changeOf = (
+  result: Written,
+  path: string,
+): {
+  path: string
+  counts: { added: number; removed: number }
+  change: { items: MapItem[]; places: Places } | undefined
+} => {
+  const counts =
+    result.type === 'create' && typeof result.content === 'string'
+      ? { added: lineCount(result.content), removed: 0 }
+      : counted(result.structuredPatch)
+  const sides = texts(result)
+  const language = languageOf(path, sides?.after)
+
+  if (!language || !sides) return { path, counts, change: undefined }
+
+  const now = outline(sides.after, language)
+
+  return {
+    path,
+    counts,
+    change: { items: compared(outline(sides.before, language), now), places: placesOf(now) },
+  }
+}
+
 // The file's entry with this change laid over it, moved to the end, as the
 // file changed last.
 const merged = (
@@ -533,10 +620,12 @@ const merged = (
   path: string,
   counts: { added: number; removed: number },
   change: { items: MapItem[]; places: Places } | undefined,
+  root: string | undefined,
 ): MapFile[] => {
   const before = list.find(file => file.path === path)
   const file: MapFile = {
     path,
+    ...(root === undefined ? {} : { root }),
     added: (before?.added ?? 0) + counts.added,
     removed: (before?.removed ?? 0) + counts.removed,
     items: change
@@ -768,7 +857,10 @@ const planned = (reply: string): PlanFile[] => checkedPlan(parsed(reply, '[', ']
 //
 //   - `lib/order.rb`: totals for an order
 //     - `+ Order#tax`: adds VAT at 20%
-const STRUCTURE = /^#{1,6}\s+Structure\s*$/i
+//
+// Its heading may be `## Structure`, `### Plan structure` or a bold
+// `**Structure**` line, with a colon or not.
+const STRUCTURE = /^(?:#{1,6}\s+(?:\w+\s+)?structure|\*\*(?:\w+\s+)?structure:?\*\*)\s*:?\s*$/i
 const STRUCTURE_END = /^(#{1,6}\s|={3,}\s*$|-{3,}\s*$)/
 const STRUCTURE_FILE = /^[-*]\s+`([^`]+)`\s*:?\s*(.*)$/
 const STRUCTURE_ITEM = /^\s+[-*]\s+`([+~-])\s*([^`]+)`\s*:?\s*(.*)$/
@@ -878,6 +970,17 @@ const samePath = (written: string, wanted: string, cwd: string, home: string): b
 
 // Drawing
 
+// Claude's own files, not the code it writes for you: anything under
+// ~/.claude (plans, memory, settings), and its scratchpad and other work in
+// the temporary folders (/tmp, and macOS's /var/folders), unless the
+// session itself is there.
+const TEMPORARY = /^(?:\/private)?\/(?:tmp|var\/folders)\//
+
+const isClaudesOwn = (path: string, cwd: string, home: string): boolean =>
+  path.includes('/.claude/plans/') ||
+  (home !== '' && path.startsWith(`${home}/.claude/`)) ||
+  (TEMPORARY.test(path) && !(cwd !== '' && path.startsWith(`${cwd}/`)))
+
 // A path as you would type it from the session's folder.
 const shown = (path: string, cwd: string, home: string): string => {
   if (cwd && path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1)
@@ -886,12 +989,104 @@ const shown = (path: string, cwd: string, home: string): string => {
   return path
 }
 
+// A file's path as the pane and popup show it: from the session's folder;
+// else from the top of its repository, named first when it is another
+// repository than the session's; else from your home.
+const labelOf = (path: string, root: string | undefined, cwd: string, home: string): string => {
+  if (cwd && path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1)
+
+  if (root && path.startsWith(`${root}/`)) {
+    const inside = path.slice(root.length + 1)
+    const isSessions = cwd === root || cwd.startsWith(`${root}/`)
+
+    return isSessions ? inside : `${root.slice(root.lastIndexOf('/') + 1)}/${inside}`
+  }
+
+  return shown(path, cwd, home)
+}
+
 const MARK = { added: '+', changed: '~', removed: '-' } as const
-const MARK_COLOR = {
-  added: 'success',
-  changed: 'warning',
-  removed: 'error',
-} as const
+
+// Colours
+//
+// Each set in the plugin's options; these are the defaults, from Nord. A
+// colour is a hex code, a name such as "green", or ansi256(N). Under tmux,
+// Claude Code draws with 256 colours, so a hex code becomes the nearest of
+// them; for the exact colour, set your terminal's palette entry N to it and
+// use ansi256(N).
+const COLOURS = {
+  // `+`, the lines added, a diff's added lines: Nord green.
+  added: '#a3be8c',
+  // `-`, the lines removed, a diff's removed lines: Nord red.
+  removed: '#bf616a',
+  // `~`, and the pointer on the file the pane's keys are on: Nord yellow.
+  changed: '#ebcb8b',
+  // What is there to read only if you want to: each change's line, planned
+  // rows, counts, line numbers, hints. Nord grey10.
+  quiet: '#616d85',
+  // Behind the file the pane's keys are on: 3% of Nord yellow over Nord's
+  // background, as the tint behind tool rows.
+  picked: '#343942',
+  // Behind the whole pane: nothing, so your terminal's own background shows
+  // through, as behind the transcript. Left out, Claude Code paints the
+  // docked pane its own grey.
+  background: 'transparent',
+}
+
+type Colours = typeof COLOURS
+
+const COLOUR = /^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-zA-Z]+|ansi256\(\d{1,3}\))$/
+
+// Under tmux, the nearest of the 256 colours to the default tint is a light
+// grey: there, left at its default, it is the grey Claude Code puts behind
+// your messages instead.
+const PICKED_UNDER_TMUX = 'ansi256(237)'
+
+// A value that is not a colour falls back to the default, so a typo never
+// leaves the map undrawn.
+const coloursOf = (options: Readonly<Record<string, unknown>>, isTmux: boolean): Colours => {
+  const pick = (key: keyof Colours): string => {
+    const value = options[key]
+
+    return typeof value === 'string' && COLOUR.test(value.trim()) ? value.trim() : COLOURS[key]
+  }
+  const chosen = Object.fromEntries(
+    (Object.keys(COLOURS) as (keyof Colours)[]).map(key => [key, pick(key)]),
+  ) as Colours
+
+  return isTmux && chosen.picked === COLOURS.picked ? { ...chosen, picked: PICKED_UNDER_TMUX } : chosen
+}
+
+const NAMED: Record<string, number> = {
+  black: 30,
+  red: 31,
+  green: 32,
+  yellow: 33,
+  blue: 34,
+  magenta: 35,
+  cyan: 36,
+  white: 37,
+  gray: 90,
+  grey: 90,
+}
+
+// A colour as the terminal's escape for text in it, for the popup.
+const sgrOf = (colour: string): string => {
+  const ansi = /^ansi256\((\d{1,3})\)$/.exec(colour)
+
+  if (ansi) return `38;5;${ansi[1]}`
+
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(colour)?.[1]
+
+  if (hex) {
+    const full = hex.length === 3 ? [...hex].map(digit => `${digit}${digit}`).join('') : hex
+    const [r, g, b] = [0, 2, 4].map(at => parseInt(full.slice(at, at + 2), 16))
+
+    return `38;2;${r};${g};${b}`
+  }
+
+  return String(NAMED[colour.toLowerCase()] ?? 39)
+}
 
 type Row =
   | {
@@ -910,22 +1105,24 @@ type Row =
   | { type: 'why'; key: string; text: string }
   | { type: 'planned'; key: string; item: PlanItem }
 
-// The pane opens the file changed last, the popup every file.
+// The pane opens one file, the one picked or else the file changed last;
+// the popup opens every file.
 const rowsOf = (
   list: readonly MapFile[],
   plans: readonly PlanFile[],
   cwd: string,
   home: string,
   isAllOpen: boolean,
+  picked?: string,
 ): Row[] => {
-  const newest = list[list.length - 1]?.path
+  const opened = picked ?? list[list.length - 1]?.path
   const rows: Row[] = []
 
   // Planned files nothing has written yet, at the top: still to come.
   for (const want of plans) {
     if (list.some(file => samePath(file.path, want.path, cwd, home))) continue
 
-    const open = isAllOpen
+    const open = isAllOpen || want.path === opened
 
     rows.push({
       type: 'file',
@@ -949,12 +1146,12 @@ const rowsOf = (
     const waiting = (want?.items ?? []).filter(
       item => !file.items.some(done => sameName(done.name, item.name)),
     )
-    const open = isAllOpen || file.path === newest
+    const open = isAllOpen || file.path === opened
 
     rows.push({
       type: 'file',
       key: file.path,
-      label: shown(file.path, cwd, home),
+      label: labelOf(file.path, file.root, cwd, home),
       file,
       isOpen: open,
       count: file.items.length + waiting.length,
@@ -1039,11 +1236,99 @@ const listing = (
 type Where = {
   cwd: string
   home: string
-  // The tmux pane, and the popup's folder; absent outside tmux.
-  pane?: string
+  // This session's id, and its own folder: the popup's list, each file's
+  // diff, and each file as it was before this session first changed it.
+  session: string
   dir?: string
+  // The tmux pane showing this session, and that pane's folder, whose
+  // `owner` names the session the popup there shows; absent outside tmux.
+  pane?: string
+  paneDir?: string
+  // A background session has no tmux pane of its own: it is shown in the
+  // pane you type to it from, which tmux names.
+  isBackground: boolean
   // The folder's writes, one at a time, in order.
   queue: Promise<unknown>
+  // Each file's diff this session, kept here too, so the pane shows it
+  // outside tmux.
+  diffs: Map<string, string>
+  // What the pane browses: the file picked, absent for the one changed
+  // last; whether its diff shows beside the list, and from which line.
+  picked?: string
+  isDiffShown: boolean
+  diffTop: number
+  // Each file's diff as last built, until the file or the turn changes.
+  views: Map<string, DiffView>
+  // Each folder's repository, as found: null for none.
+  roots: Map<string, string | null>
+  // The map's colours, from the options.
+  colours: Colours
+}
+
+// A file's diff as the pane and the popup show it: its lines from the
+// first hunk, and where they came from when not this session's own.
+type DiffView = {
+  lines: string[]
+  note?: string
+  // This session's own change: from its copy of the file, from git's
+  // changes not yet committed, from the changes it kept one by one, or the
+  // file's last commit.
+  source: 'session' | 'uncommitted' | 'kept' | 'commit' | 'none'
+}
+
+// A file with nothing to diff from: no copy, as for one changed before
+// the map kept them, and no git record, as for an ignored file.
+const NO_RECORD =
+  "No diff to show: this session changed the file before the map kept a copy of it, and git doesn't track it."
+
+// The lines of a diff from its first hunk on.
+const hunksOf = (text: string): string[] => {
+  const at = text.search(/^@@/m)
+
+  return at === -1 ? [] : text.slice(at).replace(/\n$/, '').split('\n')
+}
+
+// A diff's lines added and removed.
+const countsOf = (lines: readonly string[]): { added: number; removed: number } => ({
+  added: lines.filter(line => line.startsWith('+')).length,
+  removed: lines.filter(line => line.startsWith('-')).length,
+})
+
+// The copy of a file as it was before this session first changed it.
+const beforeName = (path: string): string => diffName(path).replace(/\.diff$/, '.before')
+
+// Where the map keeps its files.
+const cacheOf = (home: string): string => `${home}/.cache/cc-code-map`
+
+// A tmux pane's folder.
+const seated = (where: Where, pane: string | undefined): void => {
+  where.pane = pane
+  where.paneDir =
+    pane === undefined || where.home === '' ? undefined : `${cacheOf(where.home)}/${pane.replace(/^%/, '')}`
+}
+
+// Points the pane's folder at this session: you typed to it there, so its
+// map is the one the popup shows. Not taken back from another unless asked
+// so: a session parked behind another, or reloaded, leaves it be.
+async function pointed($: EngineInterface, where: Where, isClaimed: boolean): Promise<void> {
+  if (where.paneDir === undefined || where.session === '') return
+
+  const at = `${where.paneDir}/owner`
+
+  if (!isClaimed && String(await $.fs.read(at).catch(() => '')).trim() !== '') return
+
+  await $.fs.write(at, `${where.session}\n`)
+}
+
+// The tmux pane you are typing in, for a background session: tmux answers
+// for the client used last, which is yours as you type.
+async function paneTypedIn($: EngineInterface): Promise<string | undefined> {
+  const ran = await $.process
+    .run(['tmux', 'display-message', '-p', '#{pane_id}'], { timeoutMs: TMUX_MS })
+    .catch(() => undefined)
+  const pane = ran?.exitCode === 0 ? ran.stdout.trim() : ''
+
+  return /^%\d+$/.test(pane) ? pane : undefined
 }
 
 // The popup folder's writes, one at a time, in order. One that fails goes
@@ -1078,12 +1363,17 @@ const diffName = (path: string): string => {
 // Tabs part a line's fields, so no field may hold one.
 const field = (text: string): string => text.replace(/[\t\r\n]+/g, ' ')
 
-const SGR = {
-  bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
-  dim: (text: string) => `\x1b[2m${text}\x1b[22m`,
-  added: (text: string) => `\x1b[32m${text}\x1b[39m`,
-  changed: (text: string) => `\x1b[33m${text}\x1b[39m`,
-  removed: (text: string) => `\x1b[31m${text}\x1b[39m`,
+// The popup list's text in the map's colours.
+const sgr = (colours: Colours) => {
+  const paint = (colour: string) => (text: string) => `\x1b[${sgrOf(colour)}m${text}\x1b[39m`
+
+  return {
+    bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
+    dim: paint(colours.quiet),
+    added: paint(colours.added),
+    changed: paint(colours.changed),
+    removed: paint(colours.removed),
+  }
 }
 
 type Line = {
@@ -1108,7 +1398,9 @@ const popupList = (
   plans: readonly PlanFile[],
   cwd: string,
   home: string,
+  colours: Colours,
 ): { text: string; start: number } => {
+  const SGR = sgr(colours)
   const lines: Line[] = []
   let start = 1
   let path = ''
@@ -1206,10 +1498,16 @@ async function savedList($: EngineInterface, where: Where): Promise<void> {
       await read($, plan),
       where.cwd,
       where.home,
+      where.colours,
     )
+    // The popup's own colours, for its preview: each name, =, its escape.
+    const colours = (['added', 'removed', 'changed', 'quiet'] as const)
+      .map(key => `${key}=${sgrOf(where.colours[key])}\n`)
+      .join('')
 
     await $.fs.write(`${dir}/list`, text)
     await $.fs.write(`${dir}/start`, `${start}\n`)
+    await $.fs.write(`${dir}/colours`, colours)
   })
 }
 
@@ -1224,13 +1522,16 @@ async function savedDiff(
 ): Promise<void> {
   const dir = where.dir
 
-  if (dir === undefined || change === '') return
+  if (change === '') return
 
   await queued($, where, 'writing a diff', async () => {
     const at = `${dir}/${diffName(path)}`
     const label = shown(path, where.cwd, where.home)
     const top = `--- a/${label}\n+++ b/${label}\n`
-    const before = isNew ? top : String(await $.fs.read(at).catch(() => top))
+    const held = where.diffs.get(path)
+    const before = isNew
+      ? top
+      : (held ?? (dir === undefined ? top : String(await $.fs.read(at).catch(() => top))))
     let text = `${before}${change}\n`
 
     // Too long: the oldest hunks go, or, inside one hunk too long to keep
@@ -1238,16 +1539,170 @@ async function savedDiff(
     if (text.length > MAX_DIFF) {
       const from = text.length - MAX_DIFF
       const hunk = text.indexOf('\n@@', from)
+      const line = text.indexOf('\n', from)
+      // A line longer than the most kept is cut, not kept whole.
       const kept =
-        hunk === -1
-          ? `@@ earlier lines left out @@\n${text.slice(text.indexOf('\n', from) + 1)}`
-          : text.slice(hunk + 1)
+        hunk !== -1
+          ? text.slice(hunk + 1)
+          : `@@ earlier lines left out @@\n${line === -1 || line === text.length - 1 ? text.slice(from) : text.slice(line + 1)}`
 
       text = `${top}${kept}`
     }
 
-    await $.fs.write(at, text)
+    where.diffs.set(path, text)
+    where.views.delete(path)
+
+    if (dir !== undefined) await $.fs.write(at, text)
   })
+}
+
+// A file's diff as shown, built once until the file or the turn changes.
+async function diffOf($: EngineInterface, where: Where, path: string): Promise<DiffView> {
+  const known = where.views.get(path)
+
+  if (known !== undefined) return known
+
+  const view = await builtDiff($, where, path)
+
+  where.views.set(path, view)
+
+  return view
+}
+
+// All this session did to a file, in one diff: from the file as it was
+// before this session first changed it to the file now, so a change made
+// any way, Bash too, is in it. Without that copy, as for a session that
+// began before the map kept one, git's changes not yet committed; then
+// the changes the map kept one by one; then the file's last commit. Each
+// of those with a line saying which.
+async function builtDiff($: EngineInterface, where: Where, path: string): Promise<DiffView> {
+  const before = where.dir === undefined ? undefined : `${where.dir}/${beforeName(path)}`
+
+  if (before !== undefined && (await $.fs.exists(before).catch(() => false))) {
+    const now = (await $.fs.exists(path).catch(() => false)) ? path : '/dev/null'
+    const ran = await $.process.run(['diff', '-u', before, now]).catch(() => undefined)
+
+    // 0: the same; 1: they differ; 2: trouble.
+    if (ran !== undefined && ran.exitCode <= 1) return { lines: hunksOf(ran.stdout), source: 'session' }
+  }
+
+  const uncommitted = await gitDiffOf($, path, 'uncommitted')
+
+  if (uncommitted.lines.length > 0) return uncommitted
+
+  const text =
+    where.diffs.get(path) ??
+    (where.dir === undefined
+      ? ''
+      : String(await $.fs.read(`${where.dir}/${diffName(path)}`).catch(() => '')))
+
+  if (text !== '') {
+    return {
+      lines: text.replace(/\n$/, '').split('\n').slice(2),
+      note: 'The changes the map kept, one by one:',
+      source: 'kept',
+    }
+  }
+
+  return gitDiffOf($, path, 'commit')
+}
+
+// The file as it was before this session first changed it, kept once: a
+// new file, empty. A copy there already, from earlier in the session, is
+// the older and stays.
+async function keptBefore($: EngineInterface, where: Where, path: string, result: Written): Promise<void> {
+  const dir = where.dir
+  const text =
+    typeof result.originalFile === 'string' ? result.originalFile : result.type === 'create' ? '' : undefined
+
+  if (dir === undefined || text === undefined) return
+
+  await queued($, where, 'keeping a file as it was', async () => {
+    const at = `${dir}/${beforeName(path)}`
+
+    if (!(await $.fs.exists(at).catch(() => true))) await $.fs.write(at, text)
+  })
+}
+
+// A file's lines added and removed, from its diff as shown, where that is
+// all of this session's change to it: so the two agree.
+async function recounted($: EngineInterface, where: Where, path: string): Promise<void> {
+  where.views.delete(path)
+
+  const view = await diffOf($, where, path)
+
+  if (view.source !== 'session' && view.source !== 'uncommitted') return
+
+  const counts = countsOf(view.lines)
+
+  await update($, files, list => list.map(file => (file.path === path ? { ...file, ...counts } : file)))
+}
+
+// The name a file's diff had before: one 32-bit hash of its path, a name
+// two paths could share.
+const oldDiffName = (path: string): string => {
+  let hash = 5381
+
+  for (let at = 0; at < path.length; at += 1) {
+    hash = ((hash * 33) ^ path.charCodeAt(at)) >>> 0
+  }
+
+  return `${hash.toString(16)}.diff`
+}
+
+// Diffs a session the map followed before kept in its pane's folder,
+// under either name the map gave them, copied to this session's own
+// folder. Only from a folder no session has pointed at yet: that one was
+// this pane's session's alone.
+async function recovered($: EngineInterface, where: Where): Promise<void> {
+  const { dir, paneDir } = where
+
+  if (dir === undefined || paneDir === undefined) return
+  if (await $.fs.exists(`${paneDir}/owner`).catch(() => true)) return
+
+  for (const file of await read($, files)) {
+    const now = `${dir}/${diffName(file.path)}`
+
+    if (await $.fs.exists(now).catch(() => true)) continue
+
+    for (const name of [diffName(file.path), oldDiffName(file.path)]) {
+      const old = await $.fs.read(`${paneDir}/${name}`).catch(() => undefined)
+
+      if (typeof old === 'string' && old !== '') {
+        await $.fs.write(now, old)
+        break
+      }
+    }
+  }
+}
+
+// Git's diff for a file: its changes not yet committed, or its last
+// commit's. Hunks alone, and a line saying which.
+async function gitDiffOf(
+  $: EngineInterface,
+  path: string,
+  which: 'uncommitted' | 'commit',
+): Promise<DiffView> {
+  const folder = path.slice(0, path.lastIndexOf('/'))
+  const git = (argv: string[]) =>
+    $.process
+      .run(['git', '-C', folder, ...argv])
+      .then(ran => (ran.exitCode === 0 ? ran.stdout : ''), () => '')
+
+  if (which === 'uncommitted') {
+    const lines = hunksOf(await git(['diff', 'HEAD', '--', path]))
+
+    return lines.length > 0
+      ? { lines, note: "Git's changes not yet committed:", source: 'uncommitted' }
+      : { lines: [], source: 'none' }
+  }
+
+  const last = await git(['log', '-1', '-p', '--format=%h %s', '--', path])
+  const lines = hunksOf(last)
+
+  return lines.length > 0
+    ? { lines, note: `No changes now. Its last commit, ${last.split('\n')[0]}:`, source: 'commit' }
+    : { lines: [], source: 'none' }
 }
 
 // The pane's rows for the file changed last, from its name to the last
@@ -1264,18 +1719,14 @@ const rowsWanted = (rows: readonly Row[]): number => {
 // length, the newest kept first when they don't all fit; under tmux, where
 // the popup keeps them.
 async function diffsFor($: EngineInterface, where: Where, list: readonly MapFile[]): Promise<string> {
-  const dir = where.dir
-
-  if (dir === undefined) return ''
-
   const parts: string[] = []
   let left = MAX_WALKTHROUGH_DIFFS
 
   for (const file of [...list].reverse()) {
     if (left <= 0) break
 
-    const text = await $.fs.read(`${dir}/${diffName(file.path)}`).catch(() => '')
-    const body = String(text).split('\n').slice(2).join('\n').trim()
+    const view = await diffOf($, where, file.path)
+    const body = view.source === 'commit' || view.source === 'none' ? '' : view.lines.join('\n').trim()
 
     if (body === '') continue
 
@@ -1289,24 +1740,19 @@ async function diffsFor($: EngineInterface, where: Where, list: readonly MapFile
   return parts.length === 0 ? '' : `\n\nThe changes, as diffs, in the same order:\n\n${parts.join('\n\n')}`
 }
 
-// The popup's folders, kept tidy at the start of a session. One that starts
-// with an empty map drops the diffs a session before in its pane left.
-// Diffs anywhere untouched for 30 days go too; a pane's list stays, as its
-// session may only be idle.
+// The map's folders, kept tidy at the start of a session: diffs untouched
+// for 30 days go from a pane's folder, as left by the map before sessions
+// had their own; and a session's files untouched for 30 days, then any
+// session folder left empty. A pane's list and owner stay: its session may
+// only be idle.
 async function tidied($: EngineInterface, where: Where): Promise<void> {
-  const dir = where.dir
+  if (where.home === '') return
 
-  if (dir === undefined) return
-
-  const base = dir.slice(0, dir.lastIndexOf('/'))
-
-  if ((await read($, files)).length === 0) {
-    await $.process.run(['find', dir, '-maxdepth', '1', '-type', 'f', '-name', '*.diff', '-delete'])
-  }
+  const cache = cacheOf(where.home)
 
   await $.process.run([
     'find',
-    base,
+    cache,
     '-mindepth',
     '2',
     '-maxdepth',
@@ -1319,6 +1765,108 @@ async function tidied($: EngineInterface, where: Where): Promise<void> {
     '+30',
     '-delete',
   ])
+  await $.process.run(['find', `${cache}/sessions`, '-mindepth', '2', '-maxdepth', '2', '-type', 'f', '-mtime', '+30', '-delete'])
+  await $.process.run(['find', `${cache}/sessions`, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '-empty', '-delete'])
+}
+
+// A file as its repository's last commit holds it: where this session has
+// no copy of its own, the start git's diff is from. None outside a
+// repository, or for a file the commit lacks.
+async function headOf($: EngineInterface, path: string): Promise<string | undefined> {
+  const at = path.lastIndexOf('/')
+  const ran = await $.process
+    .run(['git', '-C', path.slice(0, at), 'show', `HEAD:./${path.slice(at + 1)}`])
+    .catch(() => undefined)
+
+  return ran !== undefined && ran.exitCode === 0 && !ran.isStdoutTruncated ? ran.stdout : undefined
+}
+
+// After a turn, the map as the files now stand, Bash's changes too: each
+// file's diff built again and its counts from it; each thing in it where
+// it now is; and what changed in it read again from where its diff starts,
+// so the list and the diff agree: this session's copy of the file, or,
+// for git's diff, its last commit. Each thing keeps its line.
+async function refreshed($: EngineInterface, where: Where): Promise<void> {
+  where.views.clear()
+
+  const list = await read($, files)
+  // By path: the file as read, and as read again.
+  const fresh = new Map<string, { was: string; now: MapFile }>()
+
+  for (const file of list) {
+    const now = await $.fs.read(file.path).then(String, () => undefined)
+    const language = now === undefined ? undefined : languageOf(file.path, now)
+    const view = await diffOf($, where, file.path)
+    let items = file.items
+
+    if (now !== undefined && language) {
+      const outlined = outline(now, language)
+      const before =
+        view.source === 'session' && where.dir !== undefined
+          ? await $.fs.read(`${where.dir}/${beforeName(file.path)}`).then(String, () => undefined)
+          : view.source === 'uncommitted'
+            ? await headOf($, file.path)
+            : undefined
+
+      if (before === undefined) {
+        items = laid(file.items, [], placesOf(outlined))
+      } else {
+        const whys = new Map(file.items.map(item => [item.name, item.why]))
+
+        items = laid([], compared(outline(before, language), outlined), placesOf(outlined)).map(item => {
+          const why = whys.get(item.name)
+
+          return why === undefined ? item : { ...item, why }
+        })
+      }
+    }
+
+    const counts =
+      view.source === 'session' || view.source === 'uncommitted'
+        ? countsOf(view.lines)
+        : { added: file.added, removed: file.removed }
+
+    fresh.set(file.path, { was: JSON.stringify(file), now: { ...file, ...counts, items } })
+  }
+
+  // A file changed again meanwhile is newer than this reading: it stays.
+  await update($, files, current =>
+    current.map(file => {
+      const seen = fresh.get(file.path)
+
+      return seen !== undefined && seen.was === JSON.stringify(file) ? seen.now : file
+    }),
+  )
+}
+
+// The repository a file is in: the nearest folder above it holding .git,
+// below your home. Remembered by folder, so each is looked at once.
+async function rootOf($: EngineInterface, where: Where, path: string): Promise<string | undefined> {
+  const walked: string[] = []
+  let dir = path.slice(0, path.lastIndexOf('/'))
+  let root: string | null = null
+
+  while (dir !== '' && dir !== where.home) {
+    const known = where.roots.get(dir)
+
+    if (known !== undefined) {
+      root = known
+      break
+    }
+
+    walked.push(dir)
+
+    if (await $.fs.exists(`${dir}/.git`).catch(() => false)) {
+      root = dir
+      break
+    }
+
+    dir = dir.slice(0, dir.lastIndexOf('/'))
+  }
+
+  for (const one of walked) where.roots.set(one, root)
+
+  return root ?? undefined
 }
 
 // What went wrong in the map's own work, to the debug log alone: the map is
@@ -1327,24 +1875,75 @@ function logged($: EngineInterface, what: string, error: unknown): void {
   $.ui.log(`${what}: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
 }
 
-// Opens the pane, or sizes it again, unless you hid it, and brings the
-// newest into view, unless you are in it.
+// The pane's rows: room for the diff while it shows, else for the file
+// picked or changed last.
+async function paneRows($: EngineInterface, where: Where): Promise<number> {
+  if (where.isDiffShown) return MAX_ROWS
+
+  const rows = rowsOf(await read($, files), await read($, plan), where.cwd, where.home, false, where.picked)
+
+  return rowsWanted(rows)
+}
+
+// Opens the pane, or sizes it again, unless you hid it. The file changed
+// last is then the one shown, unless you are in the pane, browsing.
 async function reveal($: EngineInterface, where: Where): Promise<void> {
   const pane = (await $.ui.panes()).find(one => one.id === PANE)
 
   if (pane?.isFocused) return
   if (!pane && (await read($, closed))) return
 
-  const rows = rowsOf(await read($, files), await read($, plan), where.cwd, where.home, false)
+  where.picked = undefined
+  where.diffTop = 0
+  await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
+}
 
-  await $.ui.open({ id: PANE, title: TITLE, rows: rowsWanted(rows) })
-  void $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+// Each file's row in the pane, in order: the keys n and p move along them.
+const fileKeys = (rows: readonly Row[]): string[] =>
+  rows.flatMap(row => (row.type === 'file' ? [row.key] : []))
+
+// n and p: the next or the one before, stopping at either end.
+function browsed($: EngineInterface, where: Where, keys: readonly string[], from: string, by: number) {
+  const at = keys.indexOf(from)
+
+  where.picked = keys[Math.min(Math.max(at + by, 0), keys.length - 1)]
+  where.diffTop = 0
+  $.ui.invalidate('ui.render')
+}
+
+// d: the diff beside the list, or not; the pane takes more rows for it.
+function diffToggled($: EngineInterface, where: Where, picked: string) {
+  where.isDiffShown = !where.isDiffShown
+  where.picked = picked
+  where.diffTop = 0
+  void paneRows($, where)
+    .then(rows => $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows }))
+    .catch(error => logged($, 'sizing the pane', error))
+  $.ui.invalidate('ui.render')
+}
+
+// j and k: the diff half its height down or up.
+function diffScrolled($: EngineInterface, where: Where, by: number) {
+  where.diffTop = Math.max(where.diffTop + by, 0)
+  $.ui.invalidate('ui.render')
 }
 
 export const register: Register = (on, options) => {
   // The session's folder and your home, for showing paths, and the popup's
   // folder.
-  const where: Where = { cwd: '', home: '', queue: Promise.resolve() }
+  const where: Where = {
+    cwd: '',
+    home: '',
+    queue: Promise.resolve(),
+    diffs: new Map(),
+    isDiffShown: false,
+    diffTop: 0,
+    session: '',
+    isBackground: false,
+    roots: new Map(),
+    views: new Map(),
+    colours: coloursOf(options, false),
+  }
   // Your last few messages, so a change's one line can say what it was for.
   let asked: string[] = []
   const explains = options.explain !== false
@@ -1355,21 +1954,39 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const pane = (await $.env.get('TMUX_PANE').catch(() => undefined)) ?? ''
+    const kind = (await $.env.get('CLAUDE_CODE_SESSION_KIND').catch(() => undefined)) ?? ''
 
     where.cwd = e.cwd
     where.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
-    where.pane = pane === '' ? undefined : pane
+    where.session = (await $.session.id().catch(() => '')).replace(/[^A-Za-z0-9_-]/g, '')
+    where.isBackground = kind === 'bg'
+    where.colours = coloursOf(options, Boolean(await $.env.get('TMUX').catch(() => undefined)))
     where.dir =
-      pane === '' || where.home === ''
-        ? undefined
-        : `${where.home}/.cache/cc-code-map/${pane.replace(/^%/, '')}`
-    // A session before in this pane left its own list.
+      where.home === '' || where.session === '' ? undefined : `${cacheOf(where.home)}/sessions/${where.session}`
+    seated(where, pane === '' ? undefined : pane)
+    // Claude's own files, mapped before the map left them out, go; files
+    // mapped before the map knew their repository learn it.
+    const kept = (await read($, files)).filter(file => !isClaudesOwn(file.path, where.cwd, where.home))
+    const rooted = await Promise.all(
+      kept.map(async file => {
+        if (file.root !== undefined) return file
+
+        const root = await rootOf($, where, file.path)
+
+        return root === undefined ? file : { ...file, root }
+      }),
+    )
+
+    await update($, files, () => rooted)
+    // Reloaded, or resumed: the list as the map holds it.
     await savedList($, where)
+    void queued($, where, 'recovering older diffs', () => recovered($, where))
+    void queued($, where, 'pointing the pane at this session', () => pointed($, where, false))
     void queued($, where, 'tidying the popup files', () => tidied($, where))
     await $.command.register({
       name: COMMAND,
       description:
-        'Browse the changes Claude made this session, file by file; /code-map hide or show for the pane',
+        'Browse the changes Claude made this session in the pane; /code-map popup, hide, show or pane',
     })
 
     return next(e)
@@ -1380,17 +1997,57 @@ export const register: Register = (on, options) => {
       asked = [...asked, e.text.trim()].slice(-ASKED_KEPT)
     }
 
+    // You typed to this session: the popup in your pane shows its map. Not
+    // a notice, a schedule or another session's message, which come while
+    // you may be in another pane.
+    if (e.origin.kind === 'composer') {
+      void queued($, where, 'pointing the pane at this session', async () => {
+        if (where.isBackground) seated(where, (await paneTypedIn($)) ?? where.pane)
+
+        await pointed($, where, true)
+      })
+    }
+
     return next(e)
   })
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     const args = e.args.trim()
 
-    if (args !== '' && !PANE_ARGS.includes(args)) {
+    if (!ARGS.includes(args)) {
+      const near = ARGS.find(
+        known => known !== '' && (args.toLowerCase().startsWith(known) || known.startsWith(args.toLowerCase())),
+      )
+
       return {
-        text: `/code-map doesn't know "${oneLine(args)}". /code-map shows each change; /code-map hide and /code-map show hide or show the pane, and /code-map pane swaps.`,
+        text: `/code-map doesn't know "${oneLine(args)}".${near === undefined ? '' : ` Did you mean /code-map ${near}?`} Try /code-map, /code-map popup, /code-map hide, /code-map show or /code-map pane.`,
         isTextDisplayOnly: true,
       }
+    }
+
+    // `/code-map`: the pane, with the keys in it, on the file changed last.
+    // The keys go to a pane only over an empty prompt, which holds the
+    // command until it has run: asked for a moment after.
+    if (args === '') {
+      await update($, closed, () => false)
+      where.picked = undefined
+      where.diffTop = 0
+
+      const rows = await paneRows($, where)
+
+      await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows })
+      // Not given the keys, as when something is typed at the prompt by
+      // then: a toast says how to give them.
+      void (async () => {
+        await $.clock.sleep(FOCUS_DELAY_MS)
+        await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows, focus: true })
+
+        const pane = (await $.ui.panes()).find(one => one.id === PANE)
+
+        if (!pane?.isFocused) $.ui.toast('Code map: press ctrl+x tab to browse it.')
+      })().catch(error => logged($, 'moving the keys into the pane', error))
+
+      return {}
     }
 
     // `/code-map hide` and `/code-map show` say which; `/code-map pane`
@@ -1414,7 +2071,9 @@ export const register: Register = (on, options) => {
       return { text: 'Code map pane shown. /code-map hide hides it.' }
     }
 
-    // Outside tmux, the map as text, for you alone.
+    // `/code-map popup`; outside tmux, the map as text, for you alone.
+    if (where.isBackground && where.pane === undefined) seated(where, await paneTypedIn($))
+
     if (where.pane === undefined || where.dir === undefined) {
       return {
         text: listing(
@@ -1429,6 +2088,7 @@ export const register: Register = (on, options) => {
     }
 
     await savedList($, where)
+    await queued($, where, 'pointing the pane at this session', () => pointed($, where, true))
 
     // The popup holds the call until it closes, so it isn't waited on.
     void $.process
@@ -1451,13 +2111,30 @@ export const register: Register = (on, options) => {
         { timeoutMs: POPUP_MS },
       )
       .then(ran => {
-        if (ran.exitCode !== 0 && ran.stderr.trim() !== '') {
-          $.ui.toast(`Code map popup: ${oneLine(ran.stderr)}`)
+        if (ran.exitCode !== 0) {
+          $.ui.toast(
+            `Code map popup: ${ran.stderr.trim() === '' ? `tmux stopped with ${ran.exitCode}` : oneLine(ran.stderr)}`,
+          )
         }
       })
-      .catch(() => undefined)
+      .catch(error => {
+        $.ui.toast(`Code map popup: ${error instanceof Error ? oneLine(error.message) : 'it could not open'}`)
+      })
 
     return {}
+  })
+
+  // The turn is over: the map read again from the files, for what Bash
+  // changed and where things now are. A subagent's turn is part of yours.
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+
+    if (e.agentId === undefined) {
+      void queued($, where, 'reading the files again after a turn', () => refreshed($, where))
+      void savedList($, where).then(() => $.ui.invalidate('ui.render'))
+    }
+
+    return done
   })
 
   on('ui.close', async ($, e, next) => {
@@ -1514,24 +2191,12 @@ export const register: Register = (on, options) => {
         result &&
         typeof result.filePath === 'string' &&
         result.staged !== true &&
-        // A plan being saved is not code.
-        !result.filePath.includes('/.claude/plans/')
+        // Claude's own files, its plans, memory and scratchpad, are not
+        // the code it is writing.
+        !isClaudesOwn(result.filePath, where.cwd, where.home)
       ) {
-        const path = result.filePath
-        const counts =
-          result.type === 'create' && typeof result.content === 'string'
-            ? { added: lineCount(result.content), removed: 0 }
-            : counted(result.structuredPatch)
-        const language = languageOf(path)
-        const both = language ? texts(result) : undefined
-        const now = language && both ? outline(both.after, language) : undefined
-        const change =
-          language && both && now
-            ? {
-                items: compared(outline(both.before, language), now),
-                places: placesOf(now),
-              }
-            : undefined
+        const { path, counts, change } = changeOf(result, result.filePath)
+        const root = await rootOf($, where, path)
 
         // Told inside the update, so two changes to a new file at once
         // don't both take it for new and start its diff over.
@@ -1540,9 +2205,13 @@ export const register: Register = (on, options) => {
         await update($, files, list => {
           isNew = !list.some(file => file.path === path)
 
-          return merged(list, path, counts, change)
+          return merged(list, path, counts, change, root)
         })
+
+        if (isNew) await keptBefore($, where, path, result)
+
         await savedDiff($, where, path, isNew, hunks(result))
+        await queued($, where, 'counting a change from its diff', () => recounted($, where, path))
         await savedList($, where)
         await reveal($, where)
 
@@ -1602,22 +2271,54 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const rows = rowsOf(await read($, files), await read($, plan), where.cwd, where.home, false)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const list = await read($, files)
+    const plans = await read($, plan)
+    const keys = fileKeys(rowsOf(list, plans, where.cwd, where.home, false))
+    const newest = list[list.length - 1]?.path ?? keys[keys.length - 1] ?? ''
+    const picked = where.picked !== undefined && keys.includes(where.picked) ? where.picked : newest
+    const rows = rowsOf(list, plans, where.cwd, where.home, false, picked)
+    const c = where.colours
 
     if (rows.length === 0) {
-      return <Text dimColor>No code changed yet.</Text>
+      return <Text color={c.quiet}>No code changed yet.</Text>
     }
 
-    // What changed last, at the bottom, as the transcript runs. Every row is
-    // drawn; the pane shows as many as fit, scrolled to the newest after
-    // each change. The last row says where the changes themselves are:
-    // Claude Code draws no pane title above the prompt.
-    return (
-      <Box flexDirection="column">
-        {rows.map(row => {
+    const isFocused = e.props.isFocused
+    // The rows the pane has room for, less the last, the keys'.
+    const room = Math.max(e.props.scroll.bodyRows - 1, 1)
+
+    // The picked file's diff while the pane has the keys: back at the
+    // prompt, the pane stays quiet. Beside the list in a wide pane; below
+    // it, the pane's width, in a narrow one. j and k move it half its
+    // height.
+    const showsDiff = where.isDiffShown && isFocused
+    const isStacked = showsDiff && e.props.bodyColumns < SIDE_BY_SIDE_COLUMNS
+    const diff: DiffView = showsDiff ? await diffOf($, where, picked) : { lines: [], source: 'none' }
+    // Below, the list takes its share, and a rule parts the two.
+    // A short list leaves its rows to the diff.
+    const listRoom = isStacked
+      ? Math.min(Math.max(Math.floor(room * LIST_SHARE), LIST_ROWS), Math.max(room - LIST_ROWS - 1, 1), rows.length)
+      : room
+    const belowRoom = isStacked ? Math.max(room - listRoom - 1, 1) : room
+    // A line saying where the diff came from takes a row.
+    const diffRoom = diff.note === undefined ? belowRoom : Math.max(belowRoom - 1, 1)
+    const diffTop = Math.min(where.diffTop, Math.max(diff.lines.length - diffRoom, 0))
+
+    where.diffTop = diffTop
+
+    // The list is drawn from just above the picked file, so it and what it
+    // holds stay in view as n and p move.
+    const at = rows.findIndex(row => row.type === 'file' && row.key === picked)
+    const top = Math.max(0, Math.min(at - 1, rows.length - listRoom))
+    const inView = rows.slice(top, top + listRoom)
+    const step = Math.max(Math.floor(diffRoom / 2), 1)
+    const listColumn = (
+      <Box flexDirection="column" width={showsDiff && !isStacked ? '45%' : '100%'} flexShrink={0}>
+        {inView.map(row => {
           if (row.type === 'file') {
             const isPlanned = row.file === undefined
+            const isPicked = isFocused && row.key === picked
             const changes =
               row.isOpen || row.count === 0
                 ? ''
@@ -1625,27 +2326,51 @@ export const register: Register = (on, options) => {
             const right = isPlanned
               ? ` ${row.count} planned`
               : `${changes} +${row.file?.added ?? 0} −${row.file?.removed ?? 0}`
+            // The file the keys are on: the pointer and tint fzf gives its
+            // current row. The Text carries the tint too: a Box's tint fills
+            // only the cells nothing is drawn in.
+            const tint = isPicked ? c.picked : undefined
+
             return (
-              <Box key={row.key} flexDirection="row">
+              <Box key={row.key} flexDirection="row" backgroundColor={tint}>
                 <Box flexShrink={0}>
-                  <Text dimColor>{row.isOpen ? '▾ ' : '▸ '}</Text>
+                  {isPicked ? (
+                    <Text color={c.changed} backgroundColor={tint}>
+                      {'▶ '}
+                    </Text>
+                  ) : (
+                    <Text color={c.quiet}>{row.isOpen ? '▾ ' : '▸ '}</Text>
+                  )}
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <Text bold={!isPlanned} dimColor={isPlanned} wrap="truncate-start">
+                  <Text
+                    bold={!isPlanned}
+                    color={isPlanned && !isPicked ? c.quiet : undefined}
+                    backgroundColor={tint}
+                    wrap="truncate-start"
+                  >
                     {row.label}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
                   {isPlanned ? (
-                    <Text dimColor>{right}</Text>
+                    <Text color={c.quiet} backgroundColor={tint}>
+                      {right}
+                    </Text>
                   ) : changes === '' ? null : (
-                    <Text dimColor>{changes}</Text>
+                    <Text color={c.quiet} backgroundColor={tint}>
+                      {changes}
+                    </Text>
                   )}
                   {row.file === undefined ? null : (
-                    <Text color="success"> +{row.file.added}</Text>
+                    <Text color={c.added} backgroundColor={tint}>
+                      {' '}+{row.file.added}
+                    </Text>
                   )}
                   {row.file === undefined ? null : (
-                    <Text color="error"> −{row.file.removed}</Text>
+                    <Text color={c.removed} backgroundColor={tint}>
+                      {' '}−{row.file.removed}
+                    </Text>
                   )}
                 </Box>
               </Box>
@@ -1655,7 +2380,7 @@ export const register: Register = (on, options) => {
           if (row.type === 'why') {
             return (
               <Box key={row.key}>
-                <Text dimColor wrap="truncate-end">
+                <Text color={c.quiet} wrap="truncate-end">
                   {'    '}
                   {row.text}
                 </Text>
@@ -1667,15 +2392,15 @@ export const register: Register = (on, options) => {
             return (
               <Box key={row.key} flexDirection="row">
                 <Box flexShrink={0}>
-                  <Text dimColor>{'  · '}</Text>
+                  <Text color={c.quiet}>{'  · '}</Text>
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <Text dimColor wrap="truncate-end">
+                  <Text color={c.quiet} wrap="truncate-end">
                     {row.item.name}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
-                  <Text dimColor> planned</Text>
+                  <Text color={c.quiet}> planned</Text>
                 </Box>
               </Box>
             )
@@ -1686,30 +2411,112 @@ export const register: Register = (on, options) => {
           return (
             <Box key={row.key} flexDirection="row">
               <Box flexShrink={0}>
-                <Text color={MARK_COLOR[item.kind]}>
+                <Text color={c[item.kind]}>
                   {'  '}
                   {MARK[item.kind]}{' '}
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <Text
-                  wrap="truncate-end"
-                  dimColor={item.kind === 'removed'}
-                >
+                <Text wrap="truncate-end" color={item.kind === 'removed' ? c.quiet : undefined}>
                   {item.name}
                 </Text>
               </Box>
               {item.line === undefined ? null : (
                 <Box flexShrink={0}>
-                  <Text dimColor> {item.line}</Text>
+                  <Text color={c.quiet}> {item.line}</Text>
                 </Box>
               )}
             </Box>
           )
         })}
-        <Text dimColor wrap="truncate-end">
-          /code-map: see each change · /walkthrough: go through them · /code-map hide
-        </Text>
+      </Box>
+    )
+
+    const diffColumn = !showsDiff ? null : (
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingLeft={isStacked ? 0 : 1}>
+        {isStacked ? (
+          <Text color={c.quiet} wrap="truncate-end">
+            {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
+          </Text>
+        ) : null}
+        {diff.note === undefined ? null : (
+          <Text color={c.quiet} wrap="truncate-end">
+            {diff.note}
+          </Text>
+        )}
+        {diff.lines.length === 0 ? (
+          <Text color={c.quiet} wrap="wrap">
+            {!list.some(file => file.path === picked)
+              ? 'Planned: not written yet.'
+              : diff.source === 'none'
+                ? NO_RECORD
+                : 'No changes to this file.'}
+          </Text>
+        ) : (
+          diff.lines.slice(diffTop, diffTop + diffRoom).map((line, i) => (
+            <Text
+              key={`diff ${diffTop + i}`}
+              wrap="truncate-end"
+              color={
+                line.startsWith('+')
+                  ? c.added
+                  : line.startsWith('-')
+                    ? c.removed
+                    : line.startsWith('@@')
+                      ? c.quiet
+                      : undefined
+              }
+            >
+              {line === '' ? ' ' : line}
+            </Text>
+          ))
+        )}
+      </Box>
+    )
+
+    // The last row: the keys while the pane has them, each a Button pressed
+    // by its letter; else how to give them to it. Claude Code draws no pane
+    // title above the prompt.
+    const keyRow = isFocused ? (
+      <Box flexDirection="row">
+        <Button key="next" hotkey="n" plain onPress={() => browsed($, where, keys, picked, 1)}>
+          next
+        </Button>
+        <Text> </Text>
+        <Button key="previous" hotkey="p" plain onPress={() => browsed($, where, keys, picked, -1)}>
+          previous
+        </Button>
+        <Text> </Text>
+        <Button key="diff" hotkey="d" plain onPress={() => diffToggled($, where, picked)}>
+          {where.isDiffShown ? 'hide diff' : 'diff'}
+        </Button>
+        {where.isDiffShown ? <Text> </Text> : null}
+        {where.isDiffShown ? (
+          <Button key="down" hotkey="j" plain onPress={() => diffScrolled($, where, step)}>
+            down
+          </Button>
+        ) : null}
+        {where.isDiffShown ? <Text> </Text> : null}
+        {where.isDiffShown ? (
+          <Button key="up" hotkey="k" plain onPress={() => diffScrolled($, where, -step)}>
+            up
+          </Button>
+        ) : null}
+        <Text color={c.quiet}>  Esc: back</Text>
+      </Box>
+    ) : (
+      <Text color={c.quiet} wrap="truncate-end">
+        /code-map or ctrl+x tab: browse with n p d · /code-map popup · /walkthrough · /code-map hide
+      </Text>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection={isStacked ? 'column' : 'row'}>
+          {listColumn}
+          {diffColumn}
+        </Box>
+        {keyRow}
       </Box>
     )
   })
