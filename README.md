@@ -1,190 +1,145 @@
-# cc-code-map
+<h1 align="center">cc-code-map</h1>
 
+<p align="center">
+  <b>See what Claude is changing, while it changes it.</b><br>
+  A pane above your Claude Code prompt that maps every file, class and method Claude touches.
+</p>
 
-<img width="1692" height="430" alt="image" src="https://github.com/user-attachments/assets/b003c0d3-af21-488b-9c3e-579621b75789" />
-<img width="2088" height="696" alt="image" src="https://github.com/user-attachments/assets/f912ae08-3624-42e9-9e35-8380542e6e88" />
+<p align="center">
+  <img width="846" alt="The code map pane above the Claude Code prompt: seven files changed this session, each with how many of its methods changed and the lines added and removed, and a row of hints underneath" src="https://github.com/user-attachments/assets/b003c0d3-af21-488b-9c3e-579621b75789" />
+  <br>
+  <sub>The pane at rest. Here the pane's key is bound to <kbd>ctrl</kbd>+<kbd>g</kbd>; out of the box it's <kbd>ctrl</kbd>+<kbd>x</kbd> then <kbd>Tab</kbd>.</sub>
+</p>
 
+## What you get
 
-A Claude Code mod: a pane listing the files Claude changes in a session,
-and under each file the classes, modules, methods and functions each change
-touched. Follow what is being written, and where it sits, as Claude works,
-then browse each file's changes from the pane itself.
+- **A live map.** Each file Claude edits shows up in the pane as it happens, with the lines added and removed.
+- **Down to the method.** Open a file to see which classes, methods and functions were touched.
+- **The code beside the list.** Highlight a row to read its code, with this session's changes in green and red.
+- **A note on every change.** One line on what changed and why, so you don't have to work it out.
+- **A guided tour.** `/walkthrough` has Claude explain the changes step by step, moving the pane as it goes.
+- **It picks up where you left off.** Restart with `--continue` and the map is still there.
 
-```
-▸ lib/cart.rb                        2 planned
-▸ lib/order.rb              3 changes +5 −4
-▾ lib/report.rb                      +17 −0
-  + Report                                 1
-  + Report#monthly                         6
-  · Report#print                     planned
-──────────────────────────────────────────────────────────────────────────────────
-ctrl+x tab or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
-```
+## Install
 
-- **`+` added, `~` changed, `-` removed:** over the whole session. Something
-  added and later removed drops out; the line number is where it starts now.
-- **One line per change:** what the change did and why, written by Haiku
-  a moment after the change. It heads the item's code when you show it,
-  in grey italic after a ✎, above a rule, and follows the item in the
-  popup. See Options.
-- **Counts:** lines added and removed in the file this session, from the
-  same diff the pane and popup show, so the two agree.
-- **Read again after each turn:** each file's diff, counts and items, and
-  where each item now starts, so a change made through Bash shows too.
-- **Kept with the session:** started again with `--continue` or
-  `--resume`, the map is as it was, the pane showing it unless you hid it.
-  Plugin state ends with the process, and what Claude Code keeps with the
-  transcript is capped at 100,000 characters a value, so the map saves
-  itself in the session's folder under `~/.cache/cc-code-map/sessions/`.
-  A walkthrough under way is kept too.
-- **Newest last, and open:** the file changed last is at the bottom with
-  its items shown; the others are one row each. After each change the pane
-  shows it, from the row just above.
-- **Plans:** when you approve a plan, the files, classes and methods it
-  will write show dim at the top, `·` for each. They go as they are
-  written, so what is left shows what Claude has yet to do. A plan with a
-  Structure section is read from it as written; see Plans below.
-- **The last row** says where to go next: how to browse and with which
-  keys, the popup, `/walkthrough`, and `/code-map hide` to hide the pane.
-  A quiet rule parts it from the list, and its words are dim, so the files
-  stand out. Claude Code draws each key's letter in its accent colour.
-- **Opens itself** on Claude's first Edit or Write of the session, or on a
-  plan you approve. Claude Code seats a pane opened unasked only in a
-  terminal at least 144 columns wide; `/code-map` opens it at any width.
-- **Claude's own files are left out:** its plans, memory and anything else
-  under `~/.claude/`, and its scratchpad and other work in the temporary
-  folders, `/tmp` and macOS's `/var/folders`, unless the session is there.
-- **Paths are short:** a file is shown from the session's folder; else from
-  the top of its git repository, with the repository's name first when it
-  isn't the session's (`cc-code-map/hooks/register.tsx`); else from `~`.
-
-The pane sits above the prompt, 8 rows tall, growing to 16 for the file
-changed last to fit, or for the code; or docked beside the chat in
-fullscreen mode.
-
-## Browsing the pane
-
-`/code-map`, or ctrl+x tab from the prompt, gives the pane the keys. Bind
-`abovePrompt:focus` to another key in `~/.claude/keybindings.json` and the
-pane names yours instead. Its last row then lists the keys, as a file
-tree's:
+In Claude Code, run:
 
 ```
-▸ lib/order.rb      3 changes +5 −4 │ ✎ sums order totals by month, as asked
-▾ lib/report.rb              +17 −0 │ ───────────────────────────────────────
-  + Report                        1 │     6   def monthly
-▌ + Report#monthly                6 │       -    0
-                                    │     7 +    orders.sum(&:total)
-                                    │     8   end
-───────────────────────────────────────────────────────────────────
-j: down k: up h: close l: open  d: code down u: code up  Esc: back
+/plugin install cc-code-map --marketplace paulalden/cc-code-map
 ```
 
-- **j and k, or ↑ and ↓:** move the highlight a row: files, and the
-  classes and methods in open ones. The row it is on has a yellow ▌ on a
-  faint tint. Hold a key down to run through the list; it scrolls, keeping
-  a row either side of the highlight in view.
-- **Files open only with l:** the file changed last starts open; the
-  highlight passes over a closed file.
-- **l goes in:** on a closed file, it opens it; on an open one, it goes to
-  its first row; on a class or method, it shows its code.
-- **h comes back out:** it hides the code, then closes the highlighted
-  row's file, the highlight going up to it.
-- **⏎ shows the code too:** ⏎ again hides it. While it shows, it follows
-  the highlight.
-- **The code, for a file:** its diff this session, as the popup shows it.
-- **The code, for a class or method:** its lines, numbered as the file is
-  now, from its first line to its last. Lines added are green; lines
-  removed are red, where they were, with no number.
-- **The code, for a planned row:** that it is not written yet.
-- **Where it shows:** in a wide pane, beside the list; in a narrow one, as
-  docked beside the transcript, below it, the pane's width, under a rule.
-- **d and u, PageDown and PageUp, the wheel:** move the code down and up.
-- **A narrow pane** names the keys in short: `j: ↓ k: ↑ h: ▸ l: ▾  Esc`,
-  with `d: ⇣ u: ⇡` while the code shows.
-- **Esc:** back to the prompt. Left on a class or method, its file stays
-  open; else the file changed last is open. The code shows only while the
-  pane has the keys, and the pane goes back to the file changed last at
-  the next change.
+Answer `y` to add the marketplace, then press <kbd>Enter</kbd> to accept the default.
 
-A pane is given single letters, so these are plain letters. ← and → are
-Claude Code's own, so the pane leaves them be, and h and l close and open.
-The popup, where letters search, moves with ctrl-n and ctrl-p, fzf's own
-keys for it.
+<details>
+<summary><b>Other ways to install</b></summary>
 
-If something is typed at the prompt when `/code-map` asks for the keys, the
-pane can't take them; a toast then says which key to press.
-
-## The popup
-
-Under tmux, `/code-map popup` opens a popup over the session, 90% of the
-window, with search:
-
-- **Left:** every file, and under each open one its classes and methods,
-  with each one's line. The file changed last starts open, with the cursor
-  on it; the others start closed.
-- **Search:** type, and every method shows, in closed files too. Clear the
-  search and the list folds back.
-- **Right, the preview, on a file:** what the marks mean, then all this
-  session did to the file, in one diff: from the file as it was before
-  the session first changed it to the file now. The pane's diff is the
-  same.
-- **The preview on a method:** its one line, then its code, from its
-  first line to its end, with what this session did to it marked in it:
-  lines added in green, lines removed in red where they were. Nothing in
-  it is a cursor: scroll it with the keys below.
-- **A session the map followed before it kept a copy of each file:** git's
-  changes not yet committed; then the changes the map kept one by one;
-  then the file's last commit. A line says which.
-- **Enter on a file:** opens or closes it. While searching, it goes back
-  to the folded list, on that file, open. A file with nothing listed in it
-  has no ▸, and Enter opens it in your `$EDITOR` instead.
-- **Enter on a method, or ctrl-o on any row:** opens the file in your
-  `$EDITOR` at that line, inside the popup. On a planned row, or a file
-  that is gone, it says so instead.
-- **ctrl-d and ctrl-u:** scroll the preview half a page; shift-↑ and
-  shift-↓ a line; the mouse wheel over it too.
-- **↑ ↓, or ctrl-n and ctrl-p:** move, as ↑ and ↓ do in the pane.
-- **ctrl-r:** reloads the list, for changes made while it is open.
-- **Esc:** clears a search; with none, closes the popup.
-
-It has no header: the keys are above. It needs [fzf](https://github.com/junegunn/fzf)
-0.53 or later, and says so if yours is older; it colours code with
-[bat](https://github.com/sharkdp/bat) where installed. Your own fzf
-defaults apply, except where they would read a row as a file name, so
-keys of your own, such as one to hide the preview, still work.
-`bin/code-map-view --check` says whether your fzf can run it.
-
-To open it from a tmux key instead, bind the script, which finds the pane
-under the popup:
+From a shell:
 
 ```
-bind m display-popup -E -w 90% -h 90% "/path/to/cc-code-map/bin/code-map-view"
+claude plugin install cc-code-map --marketplace paulalden/cc-code-map
 ```
 
-Outside tmux, `/code-map popup` prints the map as text instead.
+Using a local copy? Add its folder to `~/.claude/settings.json`:
+
+```json
+{ "env": { "CLAUDE_CODE_PLUGIN_DIRS": "/path/to/cc-code-map" } }
+```
+
+To add more than one folder, separate them with `:`.
+
+</details>
+
+## Getting started
+
+1. **Ask Claude to change some code.** The pane opens above the prompt at the first edit, or when you approve a plan.
+2. **Press <kbd>ctrl</kbd>+<kbd>x</kbd>, then <kbd>Tab</kbd>**, or type `/code-map`, to step into the pane.
+3. **Move with <kbd>j</kbd> and <kbd>k</kbd>.**
+4. **Press <kbd>l</kbd> to go in.** Once to open a file, again to step onto a method, and once more to see its code.
+5. **Press <kbd>Esc</kbd>** to go back to typing.
+
+> [!NOTE]
+> The pane only opens by itself in a terminal at least 144 columns wide. In a narrower one, type `/code-map` to open it.
+
+> [!TIP]
+> Want a shorter key? Bind `abovePrompt:focus` in `~/.claude/keybindings.json`, for example to <kbd>ctrl</kbd>+<kbd>g</kbd>. The pane's hint row then shows your key.
 
 ## Commands
 
-- **`/code-map`:** gives the pane the keys, to browse it.
-- **`/code-map popup`:** the popup, or the map as text outside tmux.
-- **`/code-map hide` and `/code-map show`:** the pane. Hidden, it stays
-  shut until you show it again. `/code-map pane` swaps between the two.
-- **Anything else after `/code-map`** gets a reply naming these, and the
-  one it was likely meant to be.
-- **Its ✕** also hides it, where Claude Code gets your clicks: in
-  fullscreen mode, not under tmux with fullscreen off.
+| Command | What it does |
+| --- | --- |
+| `/code-map` | Step into the pane to browse it. |
+| `/walkthrough` | A guided tour of the session's changes. It completes to `/cc-code-map:walkthrough`. |
+| `/code-map popup` | Open the searchable popup under tmux, or print the map as text. |
+| `/code-map hide` | Hide the pane. It stays hidden until you show it. |
+| `/code-map show` | Show the pane again. |
+| `/code-map pane` | Switch between hidden and shown. |
+
+In fullscreen mode, you can also click the pane's ✕ to hide it.
+
+## Reading the map
+
+| Mark | Meaning |
+| :---: | --- |
+| `+` | Added this session |
+| `~` | Changed |
+| `-` | Removed |
+| `·` | Planned: in a plan you approved, not written yet |
+| `✎` | What the last change did, and why |
+
+- **Green and red numbers:** lines added and removed in the file, over the whole session.
+- **Grey count on a closed file:** how many of its classes and methods changed.
+- **Beside a method:** the line it starts on.
+- **▸ and ▾:** a closed and an open file.
+- **The newest file is last.** The file Claude changed most recently sits at the bottom, open.
+- **Something added then removed** in the same session drops out of the map.
+
+## Browsing the pane
+
+<p align="center">
+  <img width="846" alt="Browsing the pane: README.md is highlighted with a yellow bar, and beside the list is its note, marked with a pencil, then this session's diff of the file" src="https://github.com/user-attachments/assets/f912ae08-3624-42e9-9e35-8380542e6e88" />
+  <br>
+  <sub>README.md highlighted: its ✎ note at the top, then everything this session changed in it.</sub>
+</p>
+
+| Key | What it does |
+| --- | --- |
+| <kbd>j</kbd> <kbd>k</kbd> | Move down and up. <kbd>↓</kbd> and <kbd>↑</kbd> work too. Hold to run through the list. |
+| <kbd>l</kbd> | Go in: open a file, step onto its first method, then show its code. |
+| <kbd>h</kbd> | Come back out: hide the code, then close the file. |
+| <kbd>Enter</kbd> | Show or hide the highlighted row's code. |
+| <kbd>d</kbd> <kbd>u</kbd> | Scroll the code. <kbd>PageDown</kbd>, <kbd>PageUp</kbd> and the mouse wheel work too. |
+| <kbd>Esc</kbd> | Back to the prompt. |
+
+What the code view shows:
+
+- **For a file:** everything this session changed in it, as one diff.
+- **For a method:** its code, numbered as the file is now. Added lines are green. Removed lines stay in place, in red.
+- **For a planned row:** that it isn't written yet.
+- **At the top:** the ✎ note on what the last change did and why.
+
+In a wide terminal the code sits beside the list. In a narrow one, it sits below.
+
+<details>
+<summary><b>Why h and l, and other details</b></summary>
+
+- **Why h and l:** <kbd>←</kbd> and <kbd>→</kbd> belong to Claude Code, so the pane uses h and l, Vim's keys for left and right.
+- **Text at the prompt:** the pane can't take the keys while something is typed at the prompt. A toast tells you which key to press once it's clear.
+- **Narrow panes** shorten the hints to arrows: `j: ↓ k: ↑ h: ▸ l: ▾  Esc`.
+- **After Esc:** the file you were in stays open. At Claude's next change, the pane moves back to the newest file.
+- **Size:** the pane is 8 rows tall, and grows to 16 to fit the newest file, or the code. In fullscreen mode it docks beside the chat.
+
+</details>
 
 ## /walkthrough
 
-Type `/walkthrough`, which completes to `/cc-code-map:walkthrough`. Claude
-walks through the session's changes one step at a time, in the order the
-code runs, and the pane follows it:
+Type `/walkthrough` and Claude walks you through the session's changes, one step at a time, in the order the code runs. The pane follows along.
+
+In a narrow terminal, a step looks like this:
 
 ```
 ▾ lib/order.rb                     +5 −4
   ~ Order#total                         ✓
-  + Order#tax                           2
+▌ + Order#tax                           2
 ▸ lib/report.rb                    +17 −0
 ────────────────────────────────────────
 2 of 4 · Where the tax is worked out
@@ -195,33 +150,34 @@ code runs, and the pane follows it:
 n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
 ```
 
-- **The route:** Claude plans it first, from where the code is entered
-  through what it calls. The last step, Try it, says how to try the change.
-- **Each step:** the pane highlights its class or method and shows its
-  code, the lines that matter on the tint, with the step's title above.
-- **Four lines:** what it does now, why it changed, what to look at, and
-  what calls it and what it calls. No code is quoted: the pane shows it.
-- **Progress:** a ✓ beside each step walked, the number beside each to
-  come.
-- **Next:** n in the pane. The first step gives the pane the keys; Esc to
-  type a question, then your key and n to go on, or type next.
-- **The end:** n on the last step, `/code-map hide`, or Claude ends it when
-  you move on to other work.
-- **Resumed:** after `--continue`, the pane is back on the step, and
-  `/walkthrough` carries on from it.
+- **Each step:** the pane highlights the method, shows its code and tints the lines that matter.
+- **Four short lines from Claude:** what it does, why it changed, what to look at, and what it connects to. Then Claude waits.
+- **Next step:** press <kbd>n</kbd> in the pane, or type `next`.
+- **Questions:** press <kbd>Esc</kbd> and ask. Then press your pane key and <kbd>n</kbd> to carry on.
+- **Progress:** a ✓ marks each step you've seen, and a number each one still to come.
+- **The last step, *Try it*:** how to try the change yourself.
+- **Stopping:** press <kbd>n</kbd> on the last step, type `/code-map hide`, or move on to other work.
+- **Coming back:** after `--continue`, the pane is back on your step, and `/walkthrough` carries on.
 
-Claude moves the pane with the mod's own tool, `walkthrough`, which asks no
-permission: it only moves the pane. Claude is given the map, what the last
-plan you approved has still to write, and, under tmux, the session's diffs,
-up to about 16,000 characters, so it goes through what was written rather
-than what it recalls.
+<details>
+<summary><b>How it works</b></summary>
+
+- **The tour never asks for permission.** Claude moves the pane with the mod's own `walkthrough` tool, which does nothing else.
+- **Claude is given the map,** and what the last approved plan still has to write.
+- **Under tmux, it also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers.
+
+</details>
 
 ## Plans
 
-A plan that opens with a Structure section is read from it, at once, with
-no model call. Each file is a bullet with its path in backticks; under it,
-each class or method a bullet with its mark and name in backticks, then
-its purpose:
+When you approve a plan, the files and methods it will write appear dim, marked `·`. Each one leaves the list once Claude writes it, so you can see what's left to do.
+
+Without help, Claude's Haiku model reads the plan and guesses them, while the ✎ notes are on. For an exact list, start the plan with a Structure section.
+
+<details>
+<summary><b>Get an exact plan list</b></summary>
+
+Start the plan like this:
 
 ```
 ## Structure
@@ -231,34 +187,63 @@ its purpose:
   - `~ Order#total`: includes the tax
 ```
 
-The heading may also be `### Plan structure`, or a bold `**Structure:**`
-line. The purpose is the planned row's line in the popup. A CLAUDE.md can
-ask for this section in every plan. Any other plan is read by Haiku, a
-guess at its files and methods; see Options.
+- **One bullet per file,** its path in backticks.
+- **Under it, one bullet per class or method:** its mark and name in backticks, then what it's for.
+- **Other headings work too:** `### Plan structure`, or a bold `**Structure:**` line.
+- **Ask for it every time** by adding the format to your `CLAUDE.md`.
+- **Paths start from the session's folder.** `lib/order.rb` also matches in a folder below. A bare `order.rb` only matches at the top.
 
-A path is from the session's folder. One with a folder in it, such as
-`lib/order.rb`, also matches that path in a folder below; a bare name,
-such as `order.rb`, only the session folder's own.
+</details>
 
-## Languages
+## The popup
 
-Ruby, JavaScript and TypeScript, Python, Lua, shell, Perl, Go and Rust.
-A script with no extension is read by the program its first line names,
-such as `#!/usr/bin/env bash`. Other files show their counts alone.
+If you use tmux, `/code-map popup` opens the map in a large, searchable popup with a live preview.
 
-Definitions are found by their first line, so the outline is a close guess,
-not a parse: one spread over several lines, or made by a call (such as
-`define_method`), is missed. In Python, code after a function at the top of
-a file counts as part of it.
+- **The list:** every file, and the classes and methods in the open ones.
+- **Search:** start typing to find any method, even in closed files.
+- **The preview:** a file's whole diff for this session, or a method's code with its changes marked.
 
-## Options
+It needs [fzf](https://github.com/junegunn/fzf) 0.53 or later, and colours code with [bat](https://github.com/sharkdp/bat) if you have it. Outside tmux, `/code-map popup` prints the map as text.
 
-- **`explain`, on by default:** the line under each change. Each change
-  makes one small Haiku call, shown your last three messages and the
-  change itself, up to about 8,000 characters. A plan with no Structure
-  section makes one call too. The cost is added to the session's `/cost`.
-  Off, the mod makes no model calls at all. To turn it off, in
-  `~/.claude/settings.json`:
+<details>
+<summary><b>Popup keys</b></summary>
+
+| Key | What it does |
+| --- | --- |
+| Type | Search. Clear it to fold the list back. |
+| <kbd>↓</kbd> <kbd>↑</kbd> or <kbd>ctrl</kbd>+<kbd>n</kbd> <kbd>ctrl</kbd>+<kbd>p</kbd> | Move down and up. |
+| <kbd>Enter</kbd> | Open or close a file. On a method, open it in your `$EDITOR` at that line. |
+| <kbd>ctrl</kbd>+<kbd>o</kbd> | Open any row in your `$EDITOR`. |
+| <kbd>ctrl</kbd>+<kbd>d</kbd> <kbd>ctrl</kbd>+<kbd>u</kbd> | Scroll the preview half a page. <kbd>shift</kbd>+<kbd>↓</kbd> <kbd>shift</kbd>+<kbd>↑</kbd> scroll a line. |
+| <kbd>ctrl</kbd>+<kbd>r</kbd> | Reload, for changes made while it's open. |
+| <kbd>Esc</kbd> | Clear the search, or close the popup. |
+
+</details>
+
+<details>
+<summary><b>More about the popup</b></summary>
+
+- **Your fzf defaults apply,** so your own keys still work, except where they'd read a row as a file name.
+- **Check your fzf:** `bin/code-map-view --check` says whether it can run the popup.
+- **A file with nothing listed** has no ▸, and <kbd>Enter</kbd> opens it in your editor.
+- **Older sessions:** for a session from before the map kept copies of files, the preview falls back to git's uncommitted changes, then the changes the map kept one by one, then the file's last commit. A line says which.
+- **Open it from a tmux key** by binding the script, which finds the pane under the popup:
+
+  ```
+  bind m display-popup -E -w 90% -h 90% "/path/to/cc-code-map/bin/code-map-view"
+  ```
+
+</details>
+
+## Settings
+
+### The ✎ notes
+
+- **Cost:** one small call to Claude's Haiku model per change. A plan with no Structure section costs one call too.
+- **What it reads:** your last three messages and the change, up to about 8,000 characters.
+- **Where the cost shows:** in `/cost`, with the rest of the session.
+
+To turn the notes off, add this to `~/.claude/settings.json`. The mod then makes no model calls at all.
 
 ```json
 {
@@ -268,31 +253,29 @@ a file counts as part of it.
 }
 ```
 
-Installed from a clone through `CLAUDE_CODE_PLUGIN_DIRS`, the key is
-`cc-code-map` alone.
+Installed from a local copy? Use the key `cc-code-map`.
 
-## Colours
+### Colours
 
-Each colour is an option too. A colour is a hex code, a name such as
-`green`, or `ansi256(N)`. The defaults are from
-[Nord](https://www.nordtheme.com), as in
-[cc-readable-transcript](https://github.com/paulalden/cc-readable-transcript).
+You can set each colour in the same `options` block: a hex code, a name such as `green`, or `ansi256(N)`. The defaults come from [Nord](https://www.nordtheme.com), as in [cc-readable-transcript](https://github.com/paulalden/cc-readable-transcript).
 
-| Option       | What it colours                                                  | Default       |
-| ------------ | ---------------------------------------------------------------- | ------------- |
-| `added`      | `+`, the lines added, a diff's added lines                       | `#a3be8c`     |
-| `removed`    | `-`, the lines removed, a diff's removed lines                   | `#bf616a`     |
-| `changed`    | `~`, and the ▌ on the row the pane's highlight is on             | `#ebcb8b`     |
-| `quiet`      | each change's line, planned rows, counts, line numbers and hints | `#616d85`     |
-| `picked`     | the tint behind the row the pane's highlight is on               | `#343942`     |
-| `background` | behind the whole pane: `transparent` shows your terminal's own   | `transparent` |
+| Option | What it colours | Default |
+| --- | --- | --- |
+| `added` | `+`, added lines | `#a3be8c` |
+| `removed` | `-`, removed lines | `#bf616a` |
+| `changed` | `~`, and the ▌ on the highlighted row | `#ebcb8b` |
+| `quiet` | Notes, planned rows, counts, line numbers and hints | `#616d85` |
+| `picked` | The tint behind the highlighted row | `#343942` |
+| `background` | Behind the whole pane. `transparent` shows your terminal's own. | `transparent` |
 
-The popup draws its list and diffs in the same colours.
+The popup uses the same colours.
 
-Under tmux, Claude Code draws with 256 colours, so a hex code becomes the
-nearest of them, and `picked` left at its default becomes the grey Claude
-Code puts behind your messages. For the exact colour, set your terminal's
-palette entry N to it and use `ansi256(N)`. In Kitty:
+<details>
+<summary><b>Exact colours under tmux</b></summary>
+
+Under tmux, Claude Code draws with 256 colours, so a hex code becomes the nearest of them. `picked` left at its default becomes the grey Claude Code puts behind your messages.
+
+For the exact colour, set a palette entry in your terminal and point the option at it. In Kitty:
 
 ```
 color27 #ebcb8b
@@ -301,6 +284,8 @@ color29 #bf616a
 color21 #616d85
 color30 #343942
 ```
+
+Then in `~/.claude/settings.json`:
 
 ```json
 {
@@ -318,68 +303,52 @@ color30 #343942
 }
 ```
 
-## Limits
+</details>
 
-- **Listed by Claude's Edit and Write:** a file changed only through Bash,
-  such as by `sed` or a script, is not listed. Once listed, a file's
-  changes through Bash show after the turn.
-- **One session:** the map starts empty in each new session.
-- **How much:** the newest 200 files, and in each its first 100 classes and
-  methods. A file over 20,000 lines shows its counts alone.
-- **The last plan only:** the map shows the last plan you approved. One
-  with no Structure section is a guess by Haiku.
-- **Claude's own files are left out:** a Write under `~/.claude/`, such as a
-  saved plan or a memory, or in a temporary folder, is not your code.
-- **The map's files:** kept in `~/.cache/cc-code-map/sessions/`, a folder
-  for each session: the popup's list, and each file as it was before the
-  session first changed it. Files untouched for 30 days are deleted.
-- **Which session a popup shows:** each tmux pane's folder holds an
-  `owner`, the session you last typed to there. A background session,
-  which has no tmux pane of its own, asks tmux which pane you are typing
-  in as you send each prompt.
-- **The popup shows the map as it opened:** ctrl-r reads it again.
-- **Copies start with this version:** a session already running when the
-  mod updates has none for the files it changed before; it shows git's
-  diff for them instead. A file git doesn't track, such as one it
-  ignores, has nothing to diff from: the pane and popup say so, and its
-  counts are the ones the map kept change by change.
+## Languages
 
-## Install
+Ruby, JavaScript, TypeScript, Python, Lua, shell, Perl, Go and Rust. A script with no extension is recognised by its first line, such as `#!/usr/bin/env bash`. Other files show their line counts only.
 
-At the prompt of a Claude Code terminal session:
+The outline is a close guess, not a full parse:
 
-```
-/plugin install cc-code-map --marketplace paulalden/cc-code-map
-```
+- **One line at a time.** It finds a definition by its first line, so it misses one spread over several lines.
+- **Written out only.** It misses a method made by a call, such as `define_method`.
+- **Python:** code after a top-level function counts as part of it.
 
-Answer `y` to add the marketplace, then pick a scope with Enter.
+## Good to know
 
-From a shell:
+- **Only files Claude edits directly are listed.** A file changed only by a shell command, such as `sed`, is not. Once a file is listed, shell changes to it show after the turn.
+- **Your files only.** Claude's own files are left out: plans, memory and anything under `~/.claude/`, and its scratch work in `/tmp` and `/var/folders`.
+- **One session at a time.** A new session starts with an empty map. `--continue` and `--resume` bring the last one back.
 
-```
-claude plugin install cc-code-map --marketplace paulalden/cc-code-map
-```
+<details>
+<summary><b>Limits and where the map keeps its files</b></summary>
 
-Or from a clone, in `~/.claude/settings.json`, with several folders
-separated by `:`:
+- **Short paths:** a file shows from the session's folder, else from the top of its git repository, else from `~`.
+- **The last plan only:** the map shows the last plan you approved.
+- **How much:** the newest 200 files, and the first 100 classes and methods in each. A file over 20,000 lines shows its counts only.
+- **Where it's kept:** `~/.cache/cc-code-map/sessions/`, a folder per session. It holds the map, the popup's list, and a copy of each file from before the session first changed it.
+- **Cleaned up:** files untouched for 30 days are deleted.
+- **Which session a popup shows:** the one you last typed to in that tmux pane. A background session asks tmux which pane you're typing in.
+- **The popup shows the map as it opened.** Press <kbd>ctrl</kbd>+<kbd>r</kbd> to read it again.
+- **Files changed before an update:** a session running when the mod updated has no copies of them, so it shows git's diff instead. A file git doesn't track has nothing to diff from, and the pane says so.
 
-```json
-{ "env": { "CLAUDE_CODE_PLUGIN_DIRS": "/path/to/cc-code-map" } }
-```
+</details>
 
 ## Developing
 
-- **Run it:** `claude --plugin-dir .` from a clone. Claude Code reloads the
-  mod when its files change.
-- **Test the mod:** `claude plugin test .` runs `tests/register.test.tsx`.
-- **Test the popup:** `bash tests/code-map-view.test.sh`, with a stand-in
-  fzf for its error paths, and your own fzf for its options.
-  `shellcheck bin/code-map-view tests/*.sh`.
-- **CI:** `.github/workflows/test.yml` runs both suites, the popup's
-  against fzf 0.53.
-- **Check:** `claude plugin validate .`
-- **Type-check:** `npx -p typescript tsc -p .`, once Claude Code has loaded
-  the mod and written its types to `.claude-plugin/types/`.
+| Task | Command |
+| --- | --- |
+| Run it from a clone | `claude --plugin-dir .` (reloads when files change) |
+| Test the mod | `claude plugin test .` |
+| Test the popup | `bash tests/code-map-view.test.sh` |
+| Lint the scripts | `shellcheck bin/code-map-view tests/*.sh` |
+| Validate | `claude plugin validate .` |
+| Type-check | `npx -p typescript tsc -p .` |
+
+- **Type-checking** needs Claude Code to have loaded the mod once, which writes its types to `.claude-plugin/types/`.
+- **The popup's tests** use a stand-in fzf for its error paths, and your own fzf for its options.
+- **CI** runs both suites, the popup's against fzf 0.53: see `.github/workflows/test.yml`.
 
 Tested on Claude Code 2.1.326.
 
