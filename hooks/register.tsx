@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, ToolSpec } from 'claude-code'
 
-import type { MapFile, MapItem, PlanFile, PlanItem } from '../types'
+import type { MapFile, MapItem, PlanFile, PlanItem, Walk, WalkStep } from '../types'
 
 const PANE = 'code-map'
 const TITLE = 'Code map'
@@ -13,6 +13,23 @@ const ARGS = ['', 'popup', ...PANE_ARGS]
 // that ran it is empty again.
 const FOCUS_DELAY_MS = 300
 const WALKTHROUGH = 'cc-code-map:walkthrough'
+// The tool /walkthrough has Claude move the pane with, as Claude calls it:
+// by a prefix, or by the name alone. The hook answers only the name the
+// registration gave back.
+const WALK_TOOL = 'walkthrough'
+const WALK_TOOL_NAMES = /(?:^|__)walkthrough$/
+// What n in the pane sends for the next step.
+const WALK_NEXT = 'Next step.'
+// The most steps a route takes, and lines pointed at in one; the longest
+// title; and the most of a step's code a call answers with.
+const MAX_WALK_STEPS = 40
+const MAX_WALK_RANGES = 10
+const MAX_WALK_TITLE = 60
+const MAX_WALK_CODE = 80
+// The code starts this many lines above the first line pointed at.
+const WALK_LEAD = 2
+// A walk's keys take this many columns more.
+const WALK_KEYS_COLUMNS = 10
 
 // Above the prompt, the pane asks for this many rows, not a third of the
 // screen, and more, up to the most, for the file changed last to fit.
@@ -92,6 +109,14 @@ const closed = atom({ plugin: 'cc-code-map', key: 'closed' } as const, false, {
 const plan = atom({ plugin: 'cc-code-map', key: 'plan' } as const, [], {
   shape: 'plan-1',
 })
+
+// A walkthrough under way, which /walkthrough has Claude drive with the
+// walkthrough tool: no steps for none.
+const NO_WALK: Walk = { steps: [], at: -1, lines: [], walked: [] }
+const walk = atom({ plugin: 'cc-code-map', key: 'walk' } as const, NO_WALK, {
+  shape: 'walk-1',
+})
+const isWalkOn = (w: Walk): boolean => w.at >= 0 && w.at < w.steps.length
 
 // The outline
 //
@@ -1324,6 +1349,12 @@ type Where = {
   roots: Map<string, string | null>
   // The map's colours, from the options.
   colours: Colours
+  // The walkthrough tool's name, as registered; whether the code is to
+  // start at the lines a step points at, when next drawn; and whether n
+  // has asked for the next step, which comes with the tool's next call.
+  walkTool?: string
+  isSeeking: boolean
+  isNextAsked: boolean
 }
 
 // A file's diff as the pane and the popup show it: its lines from the
@@ -1344,7 +1375,9 @@ type Whole = { mark: ' ' | '+' | '-'; text: string; line: number }[]
 
 // What shows beside the list for the highlighted row: lines of a diff or
 // of code, a line saying where they came from, or why there are none.
-type CodeLine = { number?: string; text: string; colour?: 'added' | 'removed' | 'quiet' }
+// Each line's number in the file now, where it has one, for pointing at:
+// shown beside a method's lines, not beside a file's diff.
+type CodeLine = { number?: string; line?: number; text: string; colour?: 'added' | 'removed' | 'quiet' }
 type CodeView = { lines: CodeLine[]; note?: string; empty?: string }
 
 // A file with nothing to diff from: no copy, as for one changed before
@@ -1575,17 +1608,18 @@ async function savedList($: EngineInterface, where: Where): Promise<void> {
     await $.fs.write(`${dir}/list`, text)
     await $.fs.write(`${dir}/start`, `${start}\n`)
     await $.fs.write(`${dir}/colours`, colours)
-    // The map itself, read back when the session starts again: Claude Code
-    // keeps no plugin state between runs, so --continue and --resume would
-    // start it empty.
-    const map: SavedMap = { files: list, plan: plans, closed: await read($, closed) }
+    // The map itself, read back when the session starts again, as by
+    // --continue: plugin state ends with the process, and what it keeps
+    // with the transcript is capped at 100,000 characters a value, which a
+    // long session's map can pass.
+    const map: SavedMap = { files: list, plan: plans, closed: await read($, closed), walk: await read($, walk) }
 
     await $.fs.write(`${dir}/${MAP_FILE}`, `${JSON.stringify(map)}\n`)
   })
 }
 
 // The map as savedList keeps it in the session's folder.
-type SavedMap = { files: MapFile[]; plan: PlanFile[]; closed: boolean }
+type SavedMap = { files: MapFile[]; plan: PlanFile[]; closed: boolean; walk?: Walk }
 
 const MAP_FILE = 'map.json'
 
@@ -1617,7 +1651,41 @@ async function restored($: EngineInterface, where: Where): Promise<boolean> {
   if (saved.closed === true) await update($, closed, () => true)
   if (list.length > 0) await update($, files, () => list)
 
+  // A walkthrough under way: on the step it was on.
+  const walked = walkOf(saved.walk)
+
+  if (list.length > 0 && isWalkOn(walked)) await update($, walk, () => walked)
+
   return list.length > 0
+}
+
+// A walk as map.json kept it, checked: none, if any of it is not whole.
+const walkOf = (saved: unknown): Walk => {
+  if (typeof saved !== 'object' || saved === null) return NO_WALK
+
+  const { steps, at, lines, walked } = saved as Partial<Record<keyof Walk, unknown>>
+  const isStep = (step: unknown): step is WalkStep =>
+    typeof step === 'object' &&
+    step !== null &&
+    typeof (step as WalkStep).title === 'string' &&
+    ['string', 'undefined'].includes(typeof (step as WalkStep).path) &&
+    ['string', 'undefined'].includes(typeof (step as WalkStep).name)
+  const isRange = (range: unknown): range is [number, number] =>
+    Array.isArray(range) && range.length === 2 && range.every(Number.isInteger)
+
+  if (
+    !Array.isArray(steps) ||
+    !steps.every(isStep) ||
+    !Number.isInteger(at) ||
+    !Array.isArray(lines) ||
+    !lines.every(isRange) ||
+    !Array.isArray(walked) ||
+    !walked.every(Number.isInteger)
+  ) {
+    return NO_WALK
+  }
+
+  return { steps, at: at as number, lines, walked: walked as number[] }
 }
 
 // Hides the pane, or lets it show again, kept with the map.
@@ -1876,6 +1944,30 @@ async function builtWhole($: EngineInterface, where: Where, path: string): Promi
 // A line number as the popup prints it: five wide.
 const numbered = (line: number): string => String(line).padStart(5)
 
+// A diff's lines numbered as in the file now, from each hunk's header: a
+// line removed takes the number of the line it was just above, as in a
+// method's code; a header, none.
+const diffNumbered = (lines: readonly string[]): (number | undefined)[] => {
+  let next: number | undefined
+
+  return lines.map(text => {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(text)
+
+    if (header !== null) {
+      next = Number(header[1])
+
+      return undefined
+    }
+
+    if (next === undefined || text.startsWith('\\')) return undefined
+    if (text.startsWith('-')) return next
+
+    next += 1
+
+    return next - 1
+  })
+}
+
 // What shows beside the list for the highlighted row. A file, or a thing
 // removed from it: its diff this session. A method: its code, from its
 // first line to its last, with what this session did to it marked, lines
@@ -1891,10 +1983,12 @@ async function codeFor($: EngineInterface, where: Where, row: Row): Promise<Code
 
   if (item === undefined || item.kind === 'removed' || item.line === undefined) {
     const diff = await diffOf($, where, row.path)
+    const lines = diffNumbered(diff.lines)
 
     return {
-      lines: diff.lines.map(text => ({
+      lines: diff.lines.map((text, at) => ({
         text,
+        line: lines[at],
         colour: text.startsWith('+')
           ? 'added'
           : text.startsWith('-')
@@ -1917,6 +2011,7 @@ async function codeFor($: EngineInterface, where: Where, row: Row): Promise<Code
     return {
       lines: marked.map(one => ({
         number: one.mark === '-' ? '     ' : numbered(one.line),
+        line: one.line,
         text: `${one.mark}${one.text}`,
         colour: one.mark === '+' ? 'added' : one.mark === '-' ? 'removed' : undefined,
       })),
@@ -1932,15 +2027,15 @@ async function codeFor($: EngineInterface, where: Where, row: Row): Promise<Code
     lines: text
       .split('\n')
       .slice(from - 1, item.end)
-      .map((code, at) => ({ number: numbered(from + at), text: ` ${code}` })),
+      .map((code, at) => ({ number: numbered(from + at), line: from + at, text: ` ${code}` })),
   }
 }
 
 // The pane's rows for the file changed last, from its name to the last
-// row.
+// row, then the rule and the keys' row.
 const rowsWanted = (rows: readonly Row[]): number => {
   const newest = rows.map(row => row.type === 'file' && row.file !== undefined).lastIndexOf(true)
-  const needed = (newest === -1 ? rows.length : rows.length - newest) + 1
+  const needed = (newest === -1 ? rows.length : rows.length - newest) + 2
 
   return Math.min(Math.max(needed, ROWS), MAX_ROWS)
 }
@@ -2116,20 +2211,26 @@ async function paneRows($: EngineInterface, where: Where): Promise<number> {
 }
 
 // Opens the pane, or sizes it again, unless you hid it. The file changed
-// last is then the one shown, unless you are in the pane, browsing.
+// last is then the one shown, unless you are in the pane, browsing, or a
+// walkthrough is on a step.
 async function reveal($: EngineInterface, where: Where): Promise<void> {
   const pane = (await $.ui.panes()).find(one => one.id === PANE)
+  const isWalking = isWalkOn(await read($, walk))
 
   if (pane?.isFocused) return
-  if (!pane && (await read($, closed))) return
+  if (!pane && !isWalking && (await read($, closed))) return
 
-  where.cursor = undefined
-  where.codeTop = 0
+  if (!isWalking) {
+    where.cursor = undefined
+    where.codeTop = 0
+  }
+
   await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
 }
 
 // The pane's list as browsed: its rows; the rows the highlight stops on,
-// every row but a change's line, by their place among the rows; and the
+// every row, as a change's line heads its code instead, by their place
+// among the rows; and the
 // highlighted one, by its place among those. Which files are open: see
 // paneView.
 type PaneView = { rows: Row[]; stops: number[]; at: number }
@@ -2137,6 +2238,9 @@ type PaneView = { rows: Row[]; stops: number[]; at: number }
 async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): Promise<PaneView> {
   const list = await read($, files)
   const plans = await read($, plan)
+  const w = await read($, walk)
+  // The file of the step a walkthrough is on.
+  const walkPath = isWalkOn(w) ? w.steps[w.at]?.path : undefined
   // The file changed last, or with none, the last a plan names.
   const heads = rowsOf(list, plans, where.cwd, where.home, false, new Set()).filter(row => row.type === 'file')
   const newest = (heads.filter(row => row.type === 'file' && row.file !== undefined).pop() ?? heads.pop())?.key
@@ -2144,24 +2248,27 @@ async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): 
   // Its file gone, as when a plan is replaced: back to the file changed last.
   if (where.cursor !== undefined && !heads.some(row => row.key === where.cursor?.path)) where.cursor = undefined
 
-  // Browsing, as a file tree: the file changed last and the files l opened,
-  // less those h closed, and the file of a method the highlight is on. The
-  // highlight passes over a closed file. At rest, the file of a method the
-  // highlight was left on, else the file changed last.
+  // Browsing, as a file tree: the file changed last, the walkthrough's and
+  // the files l opened, less those h closed, and the file of a method the
+  // highlight is on. The highlight passes over a closed file. At rest, the
+  // file of a method the highlight was left on, else the walkthrough's,
+  // else the file changed last.
   const inFile = where.cursor !== undefined && where.cursor.key !== where.cursor.path ? where.cursor.path : undefined
   const opened = new Set<string>()
 
   if (isBrowsing) {
     opened.add(newest ?? '')
+    if (walkPath !== undefined) opened.add(walkPath)
     for (const path of where.opened) opened.add(path)
     if (inFile !== undefined) opened.add(inFile)
     for (const path of where.shut) opened.delete(path)
   } else {
-    opened.add(inFile ?? newest ?? '')
+    opened.add(inFile ?? walkPath ?? newest ?? '')
   }
 
-  const rows = rowsOf(list, plans, where.cwd, where.home, false, opened)
-  const stops = rows.flatMap((row, at) => (row.type === 'why' ? [] : [at]))
+  // A change's one line is not in the list: it heads the row's code.
+  const rows = rowsOf(list, plans, where.cwd, where.home, false, opened).filter(row => row.type !== 'why')
+  const stops = rows.map((_, at) => at)
   const placeOf = (key: string | undefined) => stops.findIndex(at => rows[at]?.key === key)
   // The row highlighted; gone, as a method renamed, its file's; else the
   // file changed last.
@@ -2317,6 +2424,326 @@ function codeScrolled($: EngineInterface, where: Where, by: number) {
   $.ui.invalidate('ui.render')
 }
 
+// The walkthrough
+//
+// /walkthrough has Claude go through the session's changes one step at a
+// time, in the order the code runs. It gives the walkthrough tool the
+// route, then calls it for each step: the pane moves there and shows the
+// step's code, the lines that matter tinted, and the tool answers with
+// that code, numbered. Claude says four lines and waits; n in the pane
+// asks for the next step.
+
+const WALK_SPEC: ToolSpec = {
+  name: WALK_TOOL,
+  title: 'Code map walkthrough',
+  description:
+    'For /walkthrough only. Moves the code map pane to a step of the walkthrough: its row highlighted, its code beside the list, the lines that matter tinted. Answers with that code, numbered as in the file now. Give the whole route first, as `steps` with `step: 1`; then call it with each `step`, and the `lines` that matter; and with `end: true` when the walkthrough is over.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      steps: {
+        type: 'array',
+        description:
+          'The route, in the order the code runs, given once at the start. Each step is a file, or a class or method in one, as the code map lists them. The last step is { "title": "Try it" }, with no path.',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'The file, as the code map lists it.' },
+            name: {
+              type: 'string',
+              description: 'A class or method in it, as the code map lists it; left out for the whole file.',
+            },
+            title: { type: 'string', description: 'A few words on what the step is.' },
+          },
+          required: ['title'],
+        },
+      },
+      step: { type: 'integer', minimum: 1, description: 'The step to show, from 1.' },
+      lines: {
+        type: 'array',
+        description: 'The lines that matter in the step, as numbered in the file now: ranges, as [[12, 15], [20, 20]].',
+        items: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 2, maxItems: 2 },
+      },
+      end: { type: 'boolean', description: 'Ends the walkthrough: the pane shows the map again.' },
+    },
+  },
+  isDeferred: false,
+  isReadOnly: true,
+}
+
+const WALK_SAY =
+  "Now say four short lines, and nothing else. Does: what it does now. Why: why it changed. Look at: the lines that matter, and what to see in them. Connects: what calls it, and what it calls. Don't quote the code: the pane shows it. If the lines you pointed at are wrong, call this tool again with the right ones first. Then stop and wait: I say next, or press n in the pane, for the next step."
+const WALK_TRY =
+  'Now say how I can try the change: the command to run or the key to press, and what I should see. Then stop. When I move on to other work, call this tool with end: true.'
+
+type WalkInput = { steps?: unknown; step?: unknown; lines?: unknown; end?: unknown }
+type WalkAnswer = { result: string } | { deny: string }
+
+// A step's row in the list: its method's, else its file's; none for the
+// last, how to try the change.
+const stepKey = (step: WalkStep): string | undefined =>
+  step.path === undefined ? undefined : step.name === undefined ? step.path : `${step.path} ${step.name}`
+
+const stepLabel = (step: WalkStep, where: Where): string => {
+  if (step.path === undefined) return step.title
+
+  const path = shown(step.path, where.cwd, where.home)
+
+  return step.name === undefined ? path : `${step.name} in ${path}`
+}
+
+const isNone = (value: unknown): boolean => value === undefined || value === null || value === ''
+
+// The route the tool was given, each step found on the map; else why not,
+// for Claude to put right.
+function routeOf(input: unknown, list: readonly MapFile[], where: Where): WalkStep[] | string {
+  if (!Array.isArray(input) || input.length === 0) {
+    return '`steps` is a list of steps: each a `title`, with the `path` and `name` the code map lists, or neither for the last, Try it.'
+  }
+
+  if (input.length > MAX_WALK_STEPS) return `At most ${MAX_WALK_STEPS} steps: put small changes together.`
+
+  const paths = list.map(file => shown(file.path, where.cwd, where.home))
+  const steps: WalkStep[] = []
+
+  for (const [at, one] of input.entries()) {
+    const { path, name, title } = (typeof one === 'object' && one !== null ? one : {}) as Record<string, unknown>
+    const label = `Step ${at + 1}`
+
+    if (typeof title !== 'string' || title.trim() === '') return `${label} has no title.`
+
+    const short = oneLine(title).slice(0, MAX_WALK_TITLE)
+
+    if (isNone(path)) {
+      if (!isNone(name)) return `${label} names ${String(name)} but no path.`
+
+      steps.push({ title: short })
+      continue
+    }
+
+    if (typeof path !== 'string') return `${label}'s path is not text.`
+
+    const found = list.filter(
+      file => samePath(file.path, path, where.cwd, where.home) || shown(file.path, where.cwd, where.home) === path,
+    )
+
+    if (found.length !== 1) {
+      return `${label}: ${found.length === 0 ? 'no' : 'more than one'} file ${path} on the code map. Its files: ${paths.join(', ')}.`
+    }
+
+    const file = found[0]!
+
+    if (isNone(name)) {
+      steps.push({ path: file.path, title: short })
+      continue
+    }
+
+    if (typeof name !== 'string') return `${label}'s name is not text.`
+
+    const exact = file.items.filter(item => item.name === name)
+    const near = exact.length > 0 ? exact : file.items.filter(item => sameName(item.name, name))
+
+    if (near.length !== 1) {
+      const names = file.items.map(item => item.name).join(', ')
+
+      return `${label}: ${near.length === 0 ? 'no' : 'more than one'} ${name} in ${shown(file.path, where.cwd, where.home)} on the code map. Its classes and methods: ${names === '' ? 'none' : names}. Or leave the name out, for the whole file.`
+    }
+
+    steps.push({ path: file.path, name: near[0]!.name, title: short })
+  }
+
+  return steps
+}
+
+// The lines a call points at, as ranges; one line, as 12, is a range of
+// one. Else why not.
+function rangesOf(input: unknown): [number, number][] | string {
+  if (isNone(input)) return []
+
+  const wrong = '`lines` is a list of ranges of line numbers, as [[12, 15], [20, 20]].'
+
+  if (!Array.isArray(input)) return wrong
+  if (input.length > MAX_WALK_RANGES) return `At most ${MAX_WALK_RANGES} ranges of lines.`
+
+  const ranges: [number, number][] = []
+
+  for (const range of input) {
+    const pair: unknown[] = typeof range === 'number' ? [range, range] : Array.isArray(range) ? range : []
+    const [from, to] = pair.length === 1 ? [pair[0], pair[0]] : pair
+
+    if (pair.length > 2 || !Number.isInteger(from) || !Number.isInteger(to) || (from as number) < 1 || (to as number) < 1) {
+      return wrong
+    }
+
+    ranges.push([Math.min(from as number, to as number), Math.max(from as number, to as number)])
+  }
+
+  return ranges
+}
+
+const isPointedAt = (w: Walk, line: number | undefined): boolean =>
+  line !== undefined && w.lines.some(([from, to]) => line >= from && line <= to)
+
+// The pane onto the step a walk is on: its row highlighted, the list drawn
+// again around it, and its code showing, from the lines it points at.
+function followed($: EngineInterface, where: Where, w: Walk): void {
+  const step = w.steps[w.at]
+  const key = step === undefined ? undefined : stepKey(step)
+
+  where.cursor = step?.path === undefined || key === undefined ? undefined : { path: step.path, key }
+  // A file h closed opens again for a step in it.
+  if (step?.path !== undefined) where.shut.delete(step.path)
+  where.isCodeShown = true
+  where.codeTop = 0
+  where.first = undefined
+  where.isSeeking = true
+  where.isNextAsked = false
+  $.ui.invalidate('ui.render')
+}
+
+// What the tool answers for the step a walk is on: where it is, its code
+// as the pane shows it, numbered, the lines pointed at marked, the steps
+// still to walk, and what to say.
+async function walkAnswer($: EngineInterface, where: Where, w: Walk): Promise<string> {
+  const step = w.steps[w.at]!
+  const of = `Step ${w.at + 1} of ${w.steps.length}`
+  const ahead = w.steps.slice(w.at + 1).map((one, i) => `${w.at + 2 + i}. ${stepLabel(one, where)}`)
+  const still = ahead.length === 0 ? 'This is the last step.' : `Still to walk: ${ahead.join('; ')}.`
+
+  if (step.path === undefined) return [`${of}: ${step.title}.`, still, WALK_TRY].join('\n\n')
+
+  const file = (await read($, files)).find(one => one.path === step.path)
+  const item = file?.items.find(one => one.name === step.name)
+  const row: Row | undefined =
+    file === undefined
+      ? undefined
+      : item !== undefined
+        ? { type: 'item', key: stepKey(step)!, path: file.path, item }
+        : { type: 'file', key: file.path, path: file.path, label: '', file, isOpen: true, count: file.items.length }
+  const code = row === undefined ? undefined : await codeFor($, where, row)
+  const lines = (code?.lines ?? []).slice(0, MAX_WALK_CODE).map(line => {
+    const isRemoved = line.number === undefined && line.text.startsWith('-')
+    const number = line.number ?? (line.line === undefined || isRemoved ? '     ' : numbered(line.line))
+
+    return `${isPointedAt(w, line.line) ? '▌' : ' '}${number} ${line.text}`
+  })
+  const more = (code?.lines.length ?? 0) > MAX_WALK_CODE ? '\n…' : ''
+  const shownCode = lines.length === 0 ? (code?.empty ?? 'It is not on the code map now.') : `\`\`\`\n${lines.join('\n')}${more}\n\`\`\``
+  const isMarked = (code?.lines ?? []).some(line => isPointedAt(w, line.line))
+  const marked =
+    w.lines.length === 0
+      ? ''
+      : isMarked
+        ? ', the lines you pointed at marked ▌'
+        : '; none of the lines you pointed at are in it, so point again, as numbered here'
+
+  return [`${of}: ${stepLabel(step, where)}, "${step.title}". The pane shows its code${marked}:`, shownCode, still, WALK_SAY].join('\n\n')
+}
+
+// A call of the walkthrough tool: the route, a step, or the end.
+async function walked($: EngineInterface, where: Where, input: WalkInput): Promise<WalkAnswer> {
+  if (input.end === true) {
+    await walkEnded($, where)
+
+    return { result: 'The walkthrough is over: the pane shows the map again.' }
+  }
+
+  const isNew = !isNone(input.steps)
+  let w = await read($, walk)
+
+  if (isNew) {
+    const steps = routeOf(input.steps, await read($, files), where)
+
+    if (typeof steps === 'string') return { deny: steps }
+
+    w = { steps, at: -1, lines: [], walked: [] }
+  }
+
+  if (w.steps.length === 0) return { deny: 'No walkthrough is under way: give `steps`, the route, with `step: 1`.' }
+
+  const step = isNone(input.step) && isNew ? 1 : input.step
+
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > w.steps.length) {
+    return { deny: `\`step\` is a number from 1 to ${w.steps.length}.` }
+  }
+
+  const lines = rangesOf(input.lines)
+
+  if (typeof lines === 'string') return { deny: lines }
+
+  const at = step - 1
+  const next: Walk = {
+    ...w,
+    at,
+    lines: w.steps[at]?.path === undefined ? [] : lines,
+    walked: [...new Set([...w.walked, at])].sort((a, b) => a - b),
+  }
+
+  await update($, walk, () => next)
+  followed($, where, next)
+  void savedList($, where)
+  // A new walk gives the pane the keys, so n goes on from step 1; Claude
+  // Code gives them only over an empty prompt.
+  await $.ui.open({
+    id: PANE,
+    title: TITLE,
+    backgroundColor: where.colours.background,
+    rows: MAX_ROWS,
+    ...(isNew ? { focus: true } : {}),
+  })
+
+  return { result: await walkAnswer($, where, next) }
+}
+
+// The walk over: the map as it was before it. Says whether one was on.
+async function walkCleared($: EngineInterface, where: Where): Promise<boolean> {
+  if ((await read($, walk)).steps.length === 0) return false
+
+  await update($, walk, () => NO_WALK)
+  where.cursor = undefined
+  where.isCodeShown = false
+  where.codeTop = 0
+  where.isNextAsked = false
+  void savedList($, where)
+  $.ui.invalidate('ui.render')
+
+  return true
+}
+
+// Ended: the pane back to its size, or hidden again if you had hidden it.
+async function walkEnded($: EngineInterface, where: Where): Promise<void> {
+  if (!(await walkCleared($, where))) return
+
+  const pane = (await $.ui.panes()).find(one => one.id === PANE)
+
+  if (pane === undefined) return
+
+  if (await read($, closed)) {
+    await $.ui.close({ id: PANE })
+
+    return
+  }
+
+  await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
+}
+
+// n in the pane: asks Claude for the next step, once until it comes; on
+// the last step, ends the walk.
+async function nextStep($: EngineInterface, where: Where): Promise<void> {
+  const w = await read($, walk)
+
+  if (!isWalkOn(w)) return
+  if (w.at >= w.steps.length - 1) return walkEnded($, where)
+  if (where.isNextAsked) return
+
+  where.isNextAsked = true
+  $.ui.invalidate('ui.render')
+  void $.prompt.submit({ text: WALK_NEXT }).catch(error => {
+    where.isNextAsked = false
+    logged($, 'asking for the next step', error)
+  })
+}
+
 export const register: Register = (on, options) => {
   // The session's folder and your home, for showing paths, and the popup's
   // folder.
@@ -2330,7 +2757,7 @@ export const register: Register = (on, options) => {
     focusKey: FOCUS_KEY,
     isCodeShown: false,
     codeTop: 0,
-    listRoom: ROWS - 1,
+    listRoom: ROWS - 2,
     isFocused: false,
     session: '',
     isBackground: false,
@@ -2338,6 +2765,8 @@ export const register: Register = (on, options) => {
     views: new Map(),
     wholes: new Map(),
     colours: coloursOf(options, false),
+    isSeeking: false,
+    isNextAsked: false,
   }
   // Your last few messages, so a change's one line can say what it was for.
   let asked: string[] = []
@@ -2376,6 +2805,12 @@ export const register: Register = (on, options) => {
     )
 
     await update($, files, () => rooted)
+
+    // Reloaded or restarted in a walkthrough: the pane on its step.
+    const w = await read($, walk)
+
+    if (isWalkOn(w)) followed($, where, w)
+
     // Reloaded, or resumed: the list as the map holds it.
     await savedList($, where)
     // Restored, the pane shows it again, unless you had hidden it.
@@ -2383,6 +2818,14 @@ export const register: Register = (on, options) => {
     void queued($, where, 'recovering older diffs', () => recovered($, where))
     void queued($, where, 'pointing the pane at this session', () => pointed($, where, false))
     void queued($, where, 'tidying the popup files', () => tidied($, where))
+
+    // The tool /walkthrough moves the pane with.
+    try {
+      where.walkTool = (await $.tool.register(WALK_SPEC)).tool
+    } catch (error) {
+      logged($, 'registering the walkthrough tool', error)
+    }
+
     await $.command.register({
       name: COMMAND,
       description:
@@ -2393,7 +2836,8 @@ export const register: Register = (on, options) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (!e.text.startsWith('/') && e.text.trim() !== '') {
+    // Not n's "Next step.", which says nothing a change was for.
+    if (!e.text.startsWith('/') && e.text.trim() !== '' && e.text !== WALK_NEXT) {
       asked = [...asked, e.text.trim()].slice(-ASKED_KEPT)
     }
 
@@ -2461,6 +2905,8 @@ export const register: Register = (on, options) => {
       const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
 
       if (args === 'hide' || (args === 'pane' && isOpen)) {
+        // Hidden, a walkthrough ends.
+        await walkCleared($, where)
         await hidden($, where, true)
 
         if (isOpen) await $.ui.close({ id: PANE })
@@ -2533,6 +2979,8 @@ export const register: Register = (on, options) => {
     const done = await next(e)
 
     if (e.agentId === undefined) {
+      // A next step n asked for and Claude did not show: n asks again.
+      where.isNextAsked = false
       void queued($, where, 'reading the files again after a turn', () => refreshed($, where))
       void savedList($, where).then(() => $.ui.invalidate('ui.render'))
     }
@@ -2542,6 +2990,7 @@ export const register: Register = (on, options) => {
 
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin.kind === 'person') {
+      await walkCleared($, where)
       await hidden($, where, true)
     }
 
@@ -2669,8 +3118,32 @@ export const register: Register = (on, options) => {
       'The code map is empty: no code was changed this session. Say so in one line.',
     )
     const diffs = await diffsFor($, where, await read($, files))
+    const w = await read($, walk)
+    const tool =
+      where.walkTool === undefined
+        ? '\n\nThere is no walkthrough tool this session: walk through in the chat alone.'
+        : `\n\nThe walkthrough tool is ${where.walkTool}.`
+    // A walkthrough under way, as after --continue: carried on.
+    const under = isWalkOn(w)
+      ? ` A walkthrough is under way, on step ${w.at + 1} of ${w.steps.length}: ${stepLabel(w.steps[w.at]!, where)}, "${w.steps[w.at]!.title}". Carry on from there, calling the tool with step ${w.at + 1}, unless I ask to start again.`
+      : ''
 
-    return { ...base, text: `${base.text}\n\n${map}${diffs}` }
+    return { ...base, text: `${base.text}\n\n${map}${diffs}${tool}${under}` }
+  })
+
+  // The walkthrough tool, served here, ahead of the permission check: it
+  // only moves the pane.
+  on('tool.call', { tool: WALK_TOOL_NAMES }, async ($, e, next) => {
+    // Another plugin's tool of the name, or none of ours registered.
+    if (e.tool !== where.walkTool) return next(e)
+
+    try {
+      return await walked($, where, e as unknown as WalkInput)
+    } catch (error) {
+      logged($, 'showing a walkthrough step', error)
+
+      return { deny: 'The code map could not show that step.' }
+    }
   })
 
   // ↑ and ↓ in the pane: its focus ring walks the rows' Buttons, each keyed
@@ -2741,18 +3214,40 @@ export const register: Register = (on, options) => {
 
     const view = await paneView($, where, isFocused)
     const { rows, stops } = view
+    // A walkthrough under way: its step, and whether the highlight is on
+    // it; the last step, how to try the change, has no row.
+    const w = await read($, walk)
+    const isWalking = isWalkOn(w)
+    const walkStep = isWalking ? w.steps[w.at] : undefined
+    const isTrying = walkStep !== undefined && walkStep.path === undefined
+    const isOnStep =
+      walkStep !== undefined && (isTrying ? where.cursor === undefined : where.cursor?.key === stepKey(walkStep))
+    // Each row a step is on, by its place in the route: the first, where
+    // two are on one row.
+    const stepOf = new Map<string, number>()
+
+    for (const [at, one] of w.steps.entries()) {
+      const key = stepKey(one)
+
+      if (isWalking && key !== undefined && !stepOf.has(key)) stepOf.set(key, at)
+    }
 
     if (rows.length === 0) {
       return <Text color={c.quiet}>No code changed yet.</Text>
     }
 
-    // The rows the pane has room for, less the last, the keys'.
-    const room = Math.max(e.props.scroll.bodyRows - 1, 1)
+    // The rows the pane has room for, less the last two: the rule and the
+    // keys'.
+    const room = Math.max(e.props.scroll.bodyRows - 2, 1)
 
-    // The highlighted row's code while the pane has the keys: back at the
-    // prompt, the pane stays quiet. Beside the list in a wide pane; below
-    // it, the pane's width, in a narrow one.
-    const showsCode = where.isCodeShown && isFocused
+    // The highlighted row's code while the pane has the keys, or a
+    // walkthrough is on: else, back at the prompt, the pane stays quiet.
+    // Beside the list in a wide pane; below it, the pane's width, in a
+    // narrow one.
+    const showsCode = where.isCodeShown && (isFocused || isWalking)
+    // The highlight shows while the pane has the keys, or a walkthrough
+    // has it on a row.
+    const hasPick = isFocused || (isWalking && where.cursor !== undefined)
     const isStacked = showsCode && e.props.bodyColumns < SIDE_BY_SIDE_COLUMNS
     // Below, the list takes its share, and a rule parts the two.
     // A short list leaves its rows to the code.
@@ -2776,10 +3271,49 @@ export const register: Register = (on, options) => {
     }
 
     const picked = rows[stops[view.at] ?? -1]
-    const code = showsCode && picked !== undefined ? await codeFor($, where, picked) : undefined
+    const isTryShown = showsCode && isTrying && where.cursor === undefined
+    const code = isTryShown
+      ? { lines: [], empty: 'How to try it is in the chat.' }
+      : showsCode && picked !== undefined
+        ? await codeFor($, where, picked)
+        : undefined
+    // The row's one line, on what its last change did and why: at the top
+    // of its code, after a ✎, a rule below it. It wraps, in the code's
+    // width: the list takes 45% beside it.
+    const why =
+      code === undefined || isTryShown || picked === undefined
+        ? undefined
+        : picked.type === 'item'
+          ? picked.item.why
+          : picked.type === 'file'
+            ? picked.file?.why
+            : undefined
+    const codeColumns = Math.max(
+      isStacked ? e.props.bodyColumns : e.props.bodyColumns - Math.ceil(e.props.bodyColumns * 0.45) - 1,
+      1,
+    )
+    // Its rows, as it wraps by words, and the rule's.
+    const whyRows = why === undefined ? 0 : Math.ceil(why.length / Math.max(codeColumns - 8, 1)) + 1
+    // A step's code starts a little above the first line it points at.
+    if (code !== undefined && where.isSeeking && (isOnStep || !isWalking)) {
+      const pointed = isOnStep ? code.lines.findIndex(line => isPointedAt(w, line.line)) : -1
+
+      where.codeTop = Math.max(pointed - WALK_LEAD, 0)
+      where.isSeeking = false
+    }
+
+    // Above a step's code: how far along the walk is, and what the step is.
+    const stepLine =
+      code !== undefined && isOnStep && walkStep !== undefined
+        ? `${w.at + 1} of ${w.steps.length} · ${walkStep.title}`
+        : undefined
     const belowRoom = isStacked ? Math.max(room - listRoom - 1, 1) : room
-    // A line saying where the diff came from takes a row.
-    const codeRoom = code?.note === undefined ? belowRoom : Math.max(belowRoom - 1, 1)
+    // A line saying where the diff came from takes a row, as do the
+    // step's, and the change's one line and its rule.
+    const codeRoom = Math.max(
+      belowRoom - (code?.note === undefined ? 0 : 1) - (stepLine === undefined ? 0 : 1) - whyRows,
+      1,
+    )
     const codeTop = Math.min(where.codeTop, Math.max((code?.lines.length ?? 0) - codeRoom, 0))
     const step = Math.max(Math.floor(codeRoom / 2), 1)
 
@@ -2792,18 +3326,23 @@ export const register: Register = (on, options) => {
     const listColumn = (
       <Box flexDirection="column" width={showsCode && !isStacked ? '45%' : '100%'} flexShrink={0}>
         {rows.slice(top, top + listRoom).map((row, i) => {
-          if (row.type === 'why') {
-            return (
-              <Box key={row.key}>
-                <Text color={c.quiet} wrap="truncate-end">
-                  {'    '}
-                  {row.text}
-                </Text>
-              </Box>
-            )
-          }
+          // A change's one line heads the row's code instead.
+          if (row.type === 'why') return null
 
-          const isPicked = isFocused && top + i === stops[view.at]
+          const isPicked = hasPick && top + i === stops[view.at]
+          // A step of a walkthrough: ✓ once walked, else its number.
+          const stepAt = stepOf.get(row.key)
+          const stepMark =
+            stepAt === undefined ? null : w.walked.includes(stepAt) && stepAt !== w.at ? (
+              <Text color={c.added} backgroundColor={isPicked ? c.picked : undefined}>
+                {' '}✓
+              </Text>
+            ) : (
+              <Text color={c.quiet} backgroundColor={isPicked ? c.picked : undefined}>
+                {' '}
+                {stepAt + 1}
+              </Text>
+            )
           // The highlighted row: a yellow ▌ on a faint tint, the pointer and
           // tint fzf gives its current row. Each Text carries the tint too:
           // a Box's tint fills only the cells nothing is drawn in.
@@ -2823,7 +3362,7 @@ export const register: Register = (on, options) => {
               <Button
                 key={slotKey(slots.get(top + i) ?? 0)}
                 plain
-                autoFocus={isPicked ? true : undefined}
+                autoFocus={isPicked && isFocused ? true : undefined}
                 onPress={() => rowPressed($, where, row.key).catch(error => logged($, 'showing the code', error))}
               >
                 <Text color={c.picked} backgroundColor={tint}>
@@ -2876,6 +3415,7 @@ export const register: Register = (on, options) => {
                       {' '}−{row.file.removed}
                     </Text>
                   )}
+                  {stepMark}
                 </Box>
               </Box>
             )
@@ -2924,7 +3464,9 @@ export const register: Register = (on, options) => {
                   {item.name}
                 </Text>
               </Box>
-              {item.line === undefined ? null : (
+              {stepMark !== null ? (
+                <Box flexShrink={0}>{stepMark}</Box>
+              ) : item.line === undefined ? null : (
                 <Box flexShrink={0}>
                   <Text color={c.quiet} backgroundColor={tint}>
                     {' '}
@@ -2946,6 +3488,28 @@ export const register: Register = (on, options) => {
               {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
             </Text>
           ) : null}
+          {stepLine === undefined ? null : (
+            <Text bold wrap="truncate-end">
+              {stepLine}
+            </Text>
+          )}
+          {why === undefined ? null : (
+            <Box flexDirection="row">
+              <Box flexShrink={0}>
+                <Text color={c.quiet}>{'✎ '}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text color={c.quiet} italic wrap="wrap">
+                  {why}
+                </Text>
+              </Box>
+            </Box>
+          )}
+          {why === undefined ? null : (
+            <Text color={c.quiet} wrap="truncate-end">
+              {'─'.repeat(codeColumns)}
+            </Text>
+          )}
           {code.note === undefined ? null : (
             <Text color={c.quiet} wrap="truncate-end">
               {code.note}
@@ -2957,19 +3521,29 @@ export const register: Register = (on, options) => {
             </Text>
           ) : (
             code.lines.slice(codeTop, codeTop + codeRoom).map((line, i) => {
+              // The lines a walkthrough's step points at: on the tint.
+              const pointed = isOnStep && isPointedAt(w, line.line) ? c.picked : undefined
               const shown = (
-                <Text color={line.colour === undefined ? undefined : c[line.colour]} wrap="truncate-end">
+                <Text
+                  color={line.colour === undefined ? undefined : c[line.colour]}
+                  backgroundColor={pointed}
+                  wrap="truncate-end"
+                >
                   {line.text === '' ? ' ' : line.text}
                 </Text>
               )
 
               // A method's lines: its line numbers, quiet, beside them.
               return line.number === undefined ? (
-                <Box key={`code ${codeTop + i}`}>{shown}</Box>
+                <Box key={`code ${codeTop + i}`} backgroundColor={pointed}>
+                  {shown}
+                </Box>
               ) : (
-                <Box key={`code ${codeTop + i}`} flexDirection="row">
+                <Box key={`code ${codeTop + i}`} flexDirection="row" backgroundColor={pointed}>
                   <Box flexShrink={0}>
-                    <Text color={c.quiet}>{line.number} </Text>
+                    <Text color={c.quiet} backgroundColor={pointed}>
+                      {line.number}{' '}
+                    </Text>
                   </Box>
                   <Box flexGrow={1} flexShrink={1}>
                     {shown}
@@ -2984,41 +3558,55 @@ export const register: Register = (on, options) => {
     // The last row: the keys while the pane has them, each a Button pressed
     // by its letter; else how to give them to it. Claude Code draws no pane
     // title above the prompt. A Button's label wraps rather than cuts, so a
-    // narrow pane has the short words, to keep to one row.
-    const isShort = e.props.bodyColumns < KEYS_COLUMNS
-    // Few keys, as a file tree's: ↑ ↓ and ⏎ work too, unlisted.
+    // narrow pane has the short words, to keep to one row. The labels are
+    // dim, under a quiet rule, so the files stand out; Claude Code draws
+    // each letter in its accent colour.
+    const isShort = e.props.bodyColumns < KEYS_COLUMNS + (isWalking ? WALK_KEYS_COLUMNS : 0)
+    const isLastStep = isWalking && w.at >= w.steps.length - 1
+    // Few keys, as a file tree's: ↑ ↓ and ⏎ work too, unlisted. In a
+    // walkthrough, n first: the next step, or done on the last.
     const keyRow = isFocused ? (
       <Box flexDirection="row">
-        <Button key="down" hotkey="j" plain onPress={() => stepped($, where, 1)}>
+        {isWalking ? (
+          <Button key="next step" hotkey="n" plain dimColor onPress={() => nextStep($, where)}>
+            {isLastStep ? 'done' : where.isNextAsked ? 'next…' : 'next'}
+          </Button>
+        ) : null}
+        {isWalking ? <Text>  </Text> : null}
+        <Button key="down" hotkey="j" plain dimColor onPress={() => stepped($, where, 1)}>
           {isShort ? '↓' : 'down'}
         </Button>
         <Text> </Text>
-        <Button key="up" hotkey="k" plain onPress={() => stepped($, where, -1)}>
+        <Button key="up" hotkey="k" plain dimColor onPress={() => stepped($, where, -1)}>
           {isShort ? '↑' : 'up'}
         </Button>
         <Text> </Text>
-        <Button key="close" hotkey="h" plain onPress={() => folded($, where, false)}>
+        <Button key="close" hotkey="h" plain dimColor onPress={() => folded($, where, false)}>
           {isShort ? '▸' : 'close'}
         </Button>
         <Text> </Text>
-        <Button key="open" hotkey="l" plain onPress={() => folded($, where, true)}>
+        <Button key="open" hotkey="l" plain dimColor onPress={() => folded($, where, true)}>
           {isShort ? '▾' : 'open'}
         </Button>
         <Text>  </Text>
         {showsCode ? (
-          <Button key="scroll down" hotkey="d" plain onPress={() => codeScrolled($, where, step)}>
+          <Button key="scroll down" hotkey="d" plain dimColor onPress={() => codeScrolled($, where, step)}>
             {isShort ? '⇣' : 'code down'}
           </Button>
         ) : null}
         {showsCode ? <Text> </Text> : null}
         {showsCode ? (
-          <Button key="scroll up" hotkey="u" plain onPress={() => codeScrolled($, where, -step)}>
+          <Button key="scroll up" hotkey="u" plain dimColor onPress={() => codeScrolled($, where, -step)}>
             {isShort ? '⇡' : 'code up'}
           </Button>
         ) : null}
         {showsCode ? <Text>  </Text> : null}
         <Text color={c.quiet}>{isShort ? 'Esc' : 'Esc: back'}</Text>
       </Box>
+    ) : isWalking ? (
+      <Text color={c.quiet} wrap="truncate-end">
+        Walkthrough {w.at + 1} of {w.steps.length} · {where.focusKey}, then n: {isLastStep ? 'done' : 'next step'}
+      </Text>
     ) : (
       <Text color={c.quiet} wrap="truncate-end">
         {where.focusKey} or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
@@ -3031,6 +3619,9 @@ export const register: Register = (on, options) => {
           {listColumn}
           {codeColumn}
         </Box>
+        <Text color={c.quiet} wrap="truncate-end">
+          {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
+        </Text>
         {keyRow}
       </Box>
     )

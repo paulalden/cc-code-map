@@ -10,25 +10,28 @@ then browse each file's changes from the pane itself.
 ▸ lib/order.rb              3 changes +5 −4
 ▾ lib/report.rb                      +17 −0
   + Report                                 1
-    adds a report of totals per month
   + Report#monthly                         6
-    sums order totals by month, as asked
   · Report#print                     planned
+──────────────────────────────────────────────────────────────────────────────────
 ctrl+x tab or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
 ```
 
 - **`+` added, `~` changed, `-` removed:** over the whole session. Something
   added and later removed drops out; the line number is where it starts now.
-- **One line per change:** under each item, what the change did and why,
-  written by Haiku a moment after the change. See Options.
+- **One line per change:** what the change did and why, written by Haiku
+  a moment after the change. It heads the item's code when you show it,
+  in grey italic after a ✎, above a rule, and follows the item in the
+  popup. See Options.
 - **Counts:** lines added and removed in the file this session, from the
   same diff the pane and popup show, so the two agree.
 - **Read again after each turn:** each file's diff, counts and items, and
   where each item now starts, so a change made through Bash shows too.
 - **Kept with the session:** started again with `--continue` or
   `--resume`, the map is as it was, the pane showing it unless you hid it.
-  Claude Code keeps no plugin state between runs, so the map saves itself
-  in the session's folder under `~/.cache/cc-code-map/sessions/`.
+  Plugin state ends with the process, and what Claude Code keeps with the
+  transcript is capped at 100,000 characters a value, so the map saves
+  itself in the session's folder under `~/.cache/cc-code-map/sessions/`.
+  A walkthrough under way is kept too.
 - **Newest last, and open:** the file changed last is at the bottom with
   its items shown; the others are one row each. After each change the pane
   shows it, from the row just above.
@@ -38,6 +41,8 @@ ctrl+x tab or /code-map: browse · /code-map popup · /walkthrough · /code-map 
   Structure section is read from it as written; see Plans below.
 - **The last row** says where to go next: how to browse and with which
   keys, the popup, `/walkthrough`, and `/code-map hide` to hide the pane.
+  A quiet rule parts it from the list, and its words are dim, so the files
+  stand out. Claude Code draws each key's letter in its accent colour.
 - **Opens itself** on Claude's first Edit or Write of the session, or on a
   plan you approve. Claude Code seats a pane opened unasked only in a
   terminal at least 144 columns wide; `/code-map` opens it at any width.
@@ -60,11 +65,13 @@ pane names yours instead. Its last row then lists the keys, as a file
 tree's:
 
 ```
-▸ lib/order.rb      3 changes +5 −4 │     6   def monthly
-▾ lib/report.rb              +17 −0 │       -    0
-  + Report                        1 │     7 +    orders.sum(&:total)
-▌ + Report#monthly                6 │     8   end
-    sums order totals by month      │
+▸ lib/order.rb      3 changes +5 −4 │ ✎ sums order totals by month, as asked
+▾ lib/report.rb              +17 −0 │ ───────────────────────────────────────
+  + Report                        1 │     6   def monthly
+▌ + Report#monthly                6 │       -    0
+                                    │     7 +    orders.sum(&:total)
+                                    │     8   end
+───────────────────────────────────────────────────────────────────
 j: down k: up h: close l: open  d: code down u: code up  Esc: back
 ```
 
@@ -166,11 +173,43 @@ Outside tmux, `/code-map popup` prints the map as text instead.
 ## /walkthrough
 
 Type `/walkthrough`, which completes to `/cc-code-map:walkthrough`. Claude
-goes through the session's changes in map order: one line for each class
-and method, how they connect, then one question to check you followed. It
-is given the map, what the last plan you approved has still to write, and,
-under tmux, the session's diffs, up to about 16,000 characters, so it goes
-through what was written rather than what it recalls.
+walks through the session's changes one step at a time, in the order the
+code runs, and the pane follows it:
+
+```
+▾ lib/order.rb                     +5 −4
+  ~ Order#total                         ✓
+  + Order#tax                           2
+▸ lib/report.rb                    +17 −0
+────────────────────────────────────────
+2 of 4 · Where the tax is worked out
+   14 +  def tax(rate = 0.2)
+   15 +    subtotal * rate
+   16 +  end
+────────────────────────────────────────
+n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
+```
+
+- **The route:** Claude plans it first, from where the code is entered
+  through what it calls. The last step, Try it, says how to try the change.
+- **Each step:** the pane highlights its class or method and shows its
+  code, the lines that matter on the tint, with the step's title above.
+- **Four lines:** what it does now, why it changed, what to look at, and
+  what calls it and what it calls. No code is quoted: the pane shows it.
+- **Progress:** a ✓ beside each step walked, the number beside each to
+  come.
+- **Next:** n in the pane. The first step gives the pane the keys; Esc to
+  type a question, then your key and n to go on, or type next.
+- **The end:** n on the last step, `/code-map hide`, or Claude ends it when
+  you move on to other work.
+- **Resumed:** after `--continue`, the pane is back on the step, and
+  `/walkthrough` carries on from it.
+
+Claude moves the pane with the mod's own tool, `walkthrough`, which asks no
+permission: it only moves the pane. Claude is given the map, what the last
+plan you approved has still to write, and, under tmux, the session's diffs,
+up to about 16,000 characters, so it goes through what was written rather
+than what it recalls.
 
 ## Plans
 

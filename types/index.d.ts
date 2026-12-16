@@ -44,12 +44,43 @@ export type PlanFile = {
   why?: string
 }
 
+// A step of /walkthrough: a file, or a class or method in one, as the map
+// keeps it; or neither, for the last step, how to try the change.
+export type WalkStep = {
+  // Absolute, as the map keeps it.
+  path?: string
+  name?: string
+  // A few words, shown above the step's code.
+  title: string
+}
+
+// A walkthrough under way: its route, in the order the code runs; the
+// step shown, by its place, -1 for none; the lines pointed at in it, as
+// numbered in the file now; and the steps shown so far.
+export type Walk = {
+  steps: WalkStep[]
+  at: number
+  lines: [number, number][]
+  walked: number[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'cc-code-map': {
       files: Shaped<MapFile[]>
       closed: Shaped<boolean>
       plan: Shaped<PlanFile[]>
+      walk: Shaped<Walk>
+    }
+  }
+
+  // The tool /walkthrough has Claude move the pane with.
+  interface McpToolInputs {
+    'mcp__cc-code-map__walkthrough': {
+      steps?: { path?: string; name?: string; title: string }[]
+      step?: number
+      lines?: [number, number][]
+      end?: boolean
     }
   }
 }

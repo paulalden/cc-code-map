@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 (2026-12-16)
+
+- **/walkthrough drives the pane:** Claude goes one step at a time, in the
+  order the code runs, and moves the pane to each step's class or method,
+  its code showing, through the mod's own `walkthrough` tool.
+- **Four lines a step:** what it does now, why it changed, what to look
+  at, and what connects to it; then Claude waits. No quiz.
+- **n for the next step:** the first step gives the pane the keys; n on
+  the last ends the walk.
+- **Progress:** `3 of 8` and the step's title above the code; a ✓ beside
+  each step walked, the number beside each to come.
+- **Lines pointed at:** on the tint, the code starting just above them.
+- **Try it:** the last step says how to try the change.
+- **Kept across a restart:** after `--continue`, the pane is back on the
+  step, and `/walkthrough` carries on.
+- **Quieter keys:** the last row's words are dim, under a quiet rule, so
+  the files stand out. The pane takes a row more for the rule.
+- **Each change's line heads its code:** no longer under the item in the
+  list, it sits at the top of the code when you show it, in grey italic
+  after a ✎, above a rule. The list keeps to files, classes and methods.
+
 ## 0.4.0 (2026-12-16)
 
 - **Move through every row:** ↑ and ↓, or j and k, move a highlight over
