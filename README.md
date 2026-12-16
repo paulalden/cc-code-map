@@ -1,4 +1,6 @@
-<h1 align="center">cc-code-map</h1>
+<p align="center">
+  <img width="320" alt="cc-code-map: Claude Code change navigator" src="docs/cc-code-map.jpeg" />
+</p>
 
 <p align="center">
   <b>See what Claude is changing, while it changes it.</b><br>
@@ -8,7 +10,7 @@
 <p align="center">
   <img width="846" alt="The code map pane above the Claude Code prompt: seven files changed this session, each with how many of its methods changed and the lines added and removed, and a row of hints underneath" src="https://github.com/user-attachments/assets/b003c0d3-af21-488b-9c3e-579621b75789" />
   <br>
-  <sub>The pane at rest. Here the pane's key is bound to <kbd>ctrl</kbd>+<kbd>g</kbd>; out of the box it's <kbd>ctrl</kbd>+<kbd>x</kbd> then <kbd>Tab</kbd>.</sub>
+  <sub>The pane at rest, with its key set to <kbd>ctrl</kbd>+<kbd>g</kbd>.</sub>
 </p>
 
 ## What you get
@@ -49,19 +51,36 @@ To add more than one folder, separate them with `:`.
 
 </details>
 
+### Set the pane's key to ctrl+g
+
+Add these two blocks to the `bindings` list in `~/.claude/keybindings.json`. Create the file if you don't have one:
+
+```json
+{
+  "bindings": [
+    { "context": "Chat", "bindings": { "ctrl+g": "abovePrompt:focus" } },
+    { "context": "AbovePrompt", "bindings": { "ctrl+g": "abovePrompt:leave" } }
+  ]
+}
+```
+
+- **The first block:** <kbd>ctrl</kbd>+<kbd>g</kbd> at the prompt steps into the pane.
+- **The second block:** <kbd>ctrl</kbd>+<kbd>g</kbd> in the pane steps back out.
+- **The editor key moves:** <kbd>ctrl</kbd>+<kbd>g</kbd> opened your external editor. <kbd>ctrl</kbd>+<kbd>x</kbd> <kbd>ctrl</kbd>+<kbd>e</kbd> still does.
+- **The pane's hint row** shows your key once it's bound.
+
+Skip this and the key is <kbd>ctrl</kbd>+<kbd>x</kbd>, then <kbd>Tab</kbd>, Claude Code's own.
+
 ## Getting started
 
 1. **Ask Claude to change some code.** The pane opens above the prompt at the first edit, or when you approve a plan.
-2. **Press <kbd>ctrl</kbd>+<kbd>x</kbd>, then <kbd>Tab</kbd>**, or type `/code-map`, to step into the pane.
+2. **Press <kbd>ctrl</kbd>+<kbd>g</kbd>**, or type `/code-map`, to step into the pane.
 3. **Move with <kbd>j</kbd> and <kbd>k</kbd>.**
 4. **Press <kbd>l</kbd> to go in.** Once to open a file, again to step onto a method, and once more to see its code.
-5. **Press <kbd>Esc</kbd>** to go back to typing.
+5. **Press <kbd>ctrl</kbd>+<kbd>g</kbd> or <kbd>Esc</kbd>** to go back to typing.
 
 > [!NOTE]
 > The pane only opens by itself in a terminal at least 144 columns wide. In a narrower one, type `/code-map` to open it.
-
-> [!TIP]
-> Want a shorter key? Bind `abovePrompt:focus` in `~/.claude/keybindings.json`, for example to <kbd>ctrl</kbd>+<kbd>g</kbd>. The pane's hint row then shows your key.
 
 ## Commands
 
@@ -153,7 +172,7 @@ n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
 - **Each step:** the pane highlights the method, shows its code and tints the lines that matter.
 - **Four short lines from Claude:** what it does, why it changed, what to look at, and what it connects to. Then Claude waits.
 - **Next step:** press <kbd>n</kbd> in the pane, or type `next`.
-- **Questions:** press <kbd>Esc</kbd> and ask. Then press your pane key and <kbd>n</kbd> to carry on.
+- **Questions:** press <kbd>Esc</kbd> and ask. Then press <kbd>ctrl</kbd>+<kbd>g</kbd> and <kbd>n</kbd> to carry on.
 - **Progress:** a ✓ marks each step you've seen, and a number each one still to come.
 - **The last step, *Try it*:** how to try the change yourself.
 - **Stopping:** press <kbd>n</kbd> on the last step, type `/code-map hide`, or move on to other work.
