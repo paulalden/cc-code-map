@@ -14,7 +14,7 @@ then browse each file's changes from the pane itself.
   + Report#monthly                         6
     sums order totals by month, as asked
   · Report#print                     planned
-/code-map or ctrl+x tab: browse with n p d · /code-map popup · /walkthrough · /code-map hide
+ctrl+x tab or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
 ```
 
 - **`+` added, `~` changed, `-` removed:** over the whole session. Something
@@ -25,6 +25,10 @@ then browse each file's changes from the pane itself.
   same diff the pane and popup show, so the two agree.
 - **Read again after each turn:** each file's diff, counts and items, and
   where each item now starts, so a change made through Bash shows too.
+- **Kept with the session:** started again with `--continue` or
+  `--resume`, the map is as it was, the pane showing it unless you hid it.
+  Claude Code keeps no plugin state between runs, so the map saves itself
+  in the session's folder under `~/.cache/cc-code-map/sessions/`.
 - **Newest last, and open:** the file changed last is at the bottom with
   its items shown; the others are one row each. After each change the pane
   shows it, from the row just above.
@@ -45,37 +49,59 @@ then browse each file's changes from the pane itself.
   isn't the session's (`cc-code-map/hooks/register.tsx`); else from `~`.
 
 The pane sits above the prompt, 8 rows tall, growing to 16 for the file
-changed last to fit, or for the diff; or docked beside the chat in
+changed last to fit, or for the code; or docked beside the chat in
 fullscreen mode.
 
 ## Browsing the pane
 
-`/code-map`, or ctrl+x tab from the prompt, gives the pane the keys. Its
-last row then lists them:
+`/code-map`, or ctrl+x tab from the prompt, gives the pane the keys. Bind
+`abovePrompt:focus` to another key in `~/.claude/keybindings.json` and the
+pane names yours instead. Its last row then lists the keys, as a file
+tree's:
 
 ```
-▸ lib/order.rb      3 changes +5 −4 │ @@ -2,3 +2,3 @@
-▾ lib/report.rb              +17 −0 │  def monthly
-  + Report#monthly                6 │-   0
-    sums order totals by month      │+   orders.sum(&:total)
-n: next p: previous d: hide diff j: down k: up  Esc: back
+▸ lib/order.rb      3 changes +5 −4 │     6   def monthly
+▾ lib/report.rb              +17 −0 │       -    0
+  + Report                        1 │     7 +    orders.sum(&:total)
+▌ + Report#monthly                6 │     8   end
+    sums order totals by month      │
+j: down k: up h: close l: open  d: code down u: code up  Esc: back
 ```
 
-- **n and p:** the next file and the one before. The file the keys are on
-  has a yellow ▶ on a faint tint, and is open.
-- **d:** its diff this session; d again hides it. In a wide pane it is
-  beside the list; in a narrow one, as docked beside the transcript, below
-  it, the pane's width, under a rule.
-- **j and k:** move the diff down and up, half its height.
-- **Esc:** back to the prompt. The diff shows only while the pane has the
-  keys, and the pane goes back to the file changed last at the next change.
+- **j and k, or ↑ and ↓:** move the highlight a row: files, and the
+  classes and methods in open ones. The row it is on has a yellow ▌ on a
+  faint tint. Hold a key down to run through the list; it scrolls, keeping
+  a row either side of the highlight in view.
+- **Files open only with l:** the file changed last starts open; the
+  highlight passes over a closed file.
+- **l goes in:** on a closed file, it opens it; on an open one, it goes to
+  its first row; on a class or method, it shows its code.
+- **h comes back out:** it hides the code, then closes the highlighted
+  row's file, the highlight going up to it.
+- **⏎ shows the code too:** ⏎ again hides it. While it shows, it follows
+  the highlight.
+- **The code, for a file:** its diff this session, as the popup shows it.
+- **The code, for a class or method:** its lines, numbered as the file is
+  now, from its first line to its last. Lines added are green; lines
+  removed are red, where they were, with no number.
+- **The code, for a planned row:** that it is not written yet.
+- **Where it shows:** in a wide pane, beside the list; in a narrow one, as
+  docked beside the transcript, below it, the pane's width, under a rule.
+- **d and u, PageDown and PageUp, the wheel:** move the code down and up.
+- **A narrow pane** names the keys in short: `j: ↓ k: ↑ h: ▸ l: ▾  Esc`,
+  with `d: ⇣ u: ⇡` while the code shows.
+- **Esc:** back to the prompt. Left on a class or method, its file stays
+  open; else the file changed last is open. The code shows only while the
+  pane has the keys, and the pane goes back to the file changed last at
+  the next change.
 
-Claude Code keeps ctrl+n and ctrl+p for the prompt's history, and a pane is
-given single letters, so these are plain letters. The popup, where letters
-search, moves with ctrl-n and ctrl-p, fzf's own keys for it.
+A pane is given single letters, so these are plain letters. ← and → are
+Claude Code's own, so the pane leaves them be, and h and l close and open.
+The popup, where letters search, moves with ctrl-n and ctrl-p, fzf's own
+keys for it.
 
 If something is typed at the prompt when `/code-map` asks for the keys, the
-pane can't take them; a toast then says to press ctrl+x tab.
+pane can't take them; a toast then says which key to press.
 
 ## The popup
 
@@ -106,7 +132,7 @@ window, with search:
   that is gone, it says so instead.
 - **ctrl-d and ctrl-u:** scroll the preview half a page; shift-↑ and
   shift-↓ a line; the mouse wheel over it too.
-- **↑ ↓, or ctrl-n and ctrl-p:** move, as n and p do in the pane.
+- **↑ ↓, or ctrl-n and ctrl-p:** move, as ↑ and ↓ do in the pane.
 - **ctrl-r:** reloads the list, for changes made while it is open.
 - **Esc:** clears a search; with none, closes the popup.
 
@@ -212,9 +238,9 @@ Each colour is an option too. A colour is a hex code, a name such as
 | ------------ | ---------------------------------------------------------------- | ------------- |
 | `added`      | `+`, the lines added, a diff's added lines                       | `#a3be8c`     |
 | `removed`    | `-`, the lines removed, a diff's removed lines                   | `#bf616a`     |
-| `changed`    | `~`, and the pointer on the file the pane's keys are on          | `#ebcb8b`     |
+| `changed`    | `~`, and the ▌ on the row the pane's highlight is on             | `#ebcb8b`     |
 | `quiet`      | each change's line, planned rows, counts, line numbers and hints | `#616d85`     |
-| `picked`     | the tint behind the file the pane's keys are on                  | `#343942`     |
+| `picked`     | the tint behind the row the pane's highlight is on               | `#343942`     |
 | `background` | behind the whole pane: `transparent` shows your terminal's own   | `transparent` |
 
 The popup draws its list and diffs in the same colours.

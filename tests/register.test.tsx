@@ -44,7 +44,7 @@ type Setup = {
 // line-by-line longest common subsequence.
 const CONTEXT = 3
 
-const patchOf = (beforeText: string, afterText: string) => {
+const patchOf = (beforeText: string, afterText: string, context = CONTEXT) => {
   const before = beforeText === '' ? [] : beforeText.split('\n')
   const after = afterText === '' ? [] : afterText.split('\n')
   const common = Array.from({ length: before.length + 1 }, () => new Array<number>(after.length + 1).fill(0))
@@ -76,7 +76,7 @@ const patchOf = (beforeText: string, afterText: string) => {
 
   // Changed ops, each with its context, gathered into hunks where they meet.
   const near = ops.map((_, at) =>
-    ops.slice(Math.max(at - CONTEXT, 0), at + CONTEXT + 1).some(op => op.mark !== ' '),
+    ops.slice(Math.max(at - context, 0), at + context + 1).some(op => op.mark !== ' '),
   )
   const hunks: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }[] = []
   let current: (typeof ops)[number][] = []
@@ -174,16 +174,17 @@ const engine = (on: On, setup: Setup = {}) => {
 
     if (e.argv[0] === 'git') return answered(0, setup.git?.(e.argv) ?? '')
 
-    // diff -u, from the hunks patchOf makes.
+    // diff -u, from the hunks patchOf makes; -U with its lines of context.
     if (e.argv[0] === 'diff') {
-      const [, , from = '', to = ''] = e.argv
+      const [, flag = '', from = '', to = ''] = e.argv
       const before = saved.get(from) ?? disk.get(from) ?? ''
       const after = to === '/dev/null' ? '' : (saved.get(to) ?? disk.get(to) ?? '')
+      const context = flag.startsWith('-U') ? Number(flag.slice(2)) : CONTEXT
 
       if (before === after) return answered(0, '')
 
       // As diff reads lines: a last new line ends a line, not starts one.
-      const hunks = patchOf(before.replace(/\n$/, ''), after.replace(/\n$/, '')).map(
+      const hunks = patchOf(before.replace(/\n$/, ''), after.replace(/\n$/, ''), context).map(
         hunk => `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n${hunk.lines.join('\n')}`,
       )
 
@@ -356,8 +357,9 @@ const PANE = {
 type Drawing = {
   findAll: (query: { type?: string }) => Promise<
     {
+      key: string | undefined
       text: string
-      props: { bold?: boolean; color?: string; backgroundColor?: string; hotkey?: string }
+      props: { bold?: boolean; color?: string; backgroundColor?: string; hotkey?: string; autoFocus?: boolean }
     }[]
   >
   press: (target: { key: string }) => Promise<unknown>
@@ -372,7 +374,15 @@ const highlighted = async (ui: Drawing): Promise<string[]> =>
 
 // The letters the pane's Buttons are pressed by, in order.
 const hotkeys = async (ui: Drawing): Promise<string[]> =>
-  (await ui.findAll({ type: 'Button' })).map(found => found.props.hotkey ?? '')
+  (await ui.findAll({ type: 'Button' })).flatMap(found => (found.props.hotkey === undefined ? [] : [found.props.hotkey]))
+
+// Enter on the highlighted row: its Button, the one the pane's focus ring
+// starts on.
+const enter = async (ui: Drawing): Promise<void> => {
+  const row = (await ui.findAll({ type: 'Button' })).find(found => found.props.autoFocus)
+
+  await ui.press({ key: row?.key ?? 'no row highlighted' })
+}
 
 // The pane's rows as text, each Text's words in order.
 const drawn = async (ui: Drawing): Promise<string> =>
@@ -983,7 +993,7 @@ test('the map is drawn in Nord: green added, red removed, yellow changed, grey t
 
   expect(colours['#a3be8c']).toEqual([' +1'])
   expect(colours['#bf616a']).toEqual([' −1'])
-  expect(colours['#ebcb8b']).toEqual(['  ~ '])
+  expect(colours['#ebcb8b']).toEqual(['~ '])
   expect(colours['#616d85']).toContain(' 6')
   // No terminal dim anywhere: it is not Nord's grey.
   expect((await ui.findAll({ type: 'Text' })).some(found => 'dimColor' in found.props)).toBe(false)
@@ -1030,7 +1040,23 @@ test(
     const colours = await painted(ui)
 
     expect(colours['ansi256(28)']).toEqual([' +1'])
-    expect(colours['ansi256(27)']).toContain('▶ ')
+    expect(colours['ansi256(27)']).toContain('▌')
+    // The Button beside the ▌, which the focus ring inverts: the tint on
+    // the tint, so inverting it shows no block.
+    const button = (await ui.findAll({ type: 'Button' })).find(found => found.props.autoFocus)
+    expect(button?.text).toBe(' ')
+    // Every row's Button is one blank cell coloured the tint, so the ring
+    // landing on a row before it is drawn picked shows no white block; the
+    // picked row's alone is on the tint.
+    const rowButtons = (await ui.findAll({ type: 'Button' })).filter(found => found.key?.startsWith('slot '))
+    const cells = (await ui.findAll({ type: 'Text' })).filter(
+      found => found.text === ' ' && found.props.color === 'ansi256(237)',
+    )
+    expect(rowButtons.length).toBeGreaterThan(1)
+    expect(rowButtons.every(found => found.text === ' ')).toBe(true)
+    expect(cells.map(found => found.props.backgroundColor ?? 'none').sort()).toEqual(
+      ['ansi256(237)', ...rowButtons.slice(1).map(() => 'none')].sort(),
+    )
     // A value that is not a colour: the default, which under tmux is the
     // grey Claude Code puts behind your messages, the nearest 256 colour
     // to the default being a light grey.
@@ -1120,7 +1146,7 @@ test("a file's diff is all this session did to it, Bash's changes too, read agai
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
 
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   expect(await drawn(ui)).toContain('+  def tax|+    0|+  end|')
   expect(await drawn(ui)).not.toContain('@price * 3')
   await ui.unmount()
@@ -1221,11 +1247,11 @@ test('a file with nothing to diff from says why, not that it has no changes', as
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
 
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   expect(await drawn(ui)).toContain(
     "No diff to show: this session changed the file before the map kept a copy of it, and git doesn't track it.",
   )
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   await ui.unmount()
 })
 
@@ -1246,9 +1272,9 @@ test("where the map kept no diff, the pane shows git's, and says so", async ($, 
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
 
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   expect(await drawn(ui)).toContain("Git's changes not yet committed:|@@ -1 +1 @@|-old|+new|")
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   await ui.unmount()
 })
 
@@ -1265,7 +1291,7 @@ test('rows past the room are left out, from just above the open file', async ($,
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 4 } } })
   const text = await drawn(ui)
 
-  expect(text).toMatch(/^▸ \|c\.rb\| 1 change\| \+2\| −0\|▾ \|d\.rb\| \+2\| −0\|  \+ \|d\| 1\|/)
+  expect(text).toMatch(/^▸\| \|c\.rb\| 1 change\| \+2\| −0\|▾\| \|d\.rb\| \+2\| −0\| \| \|\+ \|d\| 1\|/)
   expect(text).not.toContain('a.rb')
   await ui.unmount()
 })
@@ -1289,13 +1315,13 @@ test('in a narrow pane, as docked beside the transcript, the diff is below the l
     props: { ...PANE.props, isFocused: true, bodyColumns: 60, scroll: { offset: 0, bodyRows: 21 } },
   })
 
-  await ui.press({ key: 'diff' })
+  await enter(ui)
 
   const text = await drawn(ui)
 
   // Of 20 rows, the list keeps 7, from just above the picked file; a rule;
   // then the diff, every row left.
-  expect(text).toMatch(/^▸ \|b\.txt\|[^─]*▸ \|g\.txt\|[^─]*▶ \|h\.txt\|[^─]*\|─{60}\|@@ -0,0 \+1,30 @@\|\+line 0\|/)
+  expect(text).toMatch(/^▸\| \|b\.txt\|[^─]*▸\| \|g\.txt\|[^─]*▌\| \|h\.txt\|[^─]*\|─{60}\|@@ -0,0 \+1,30 @@\|\+line 0\|/)
   expect(text).not.toContain('|a.txt|')
   expect(text).toContain('|+line 10|')
   expect(text).not.toContain('|+line 11|')
@@ -1306,60 +1332,315 @@ test('in a narrow pane, as docked beside the transcript, the diff is below the l
   await ui.unmount()
 })
 
-test('in the pane, n and p move the highlight, d shows its diff, j and k scroll it', async ($, on) => {
+// The pane with the keys, wide: the code beside the list.
+const browsing = (bodyRows: number, bodyColumns = 160) => ({
+  ...PANE,
+  props: { ...PANE.props, isFocused: true, bodyColumns, scroll: { offset: 0, bodyRows } },
+})
+
+test('in the pane, j and k move the highlight over the rows, passing over a closed file', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
+
+  const ui = await $.ui.mount(browsing(12))
+
+  // The keys, as Buttons pressed by their letters, then Esc; the file
+  // changed last highlighted, and the ring starts on it.
+  expect(await hotkeys(ui)).toEqual(['j', 'k', 'h', 'l'])
+  expect(await drawn(ui)).toMatch(/\| \|  \|Esc: back$/)
+  expect(await highlighted(ui)).toEqual(['order.rb'])
+
+  // Down through its methods, a row at a time.
+  await ui.press({ key: 'down' })
+  expect(await highlighted(ui)).toEqual(['Order'])
+  await ui.press({ key: 'down' })
+  expect(await highlighted(ui)).toEqual(['Order#initialize'])
+  await ui.press({ key: 'up' })
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['order.rb'])
+
+  // Up to a.rb, which stays closed; up again at the top stays there.
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  expect(await drawn(ui)).toContain('▌| |a.rb| 1 change| +2| −0|▾| |order.rb|')
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+
+  // Down again: straight to order.rb, over a.rb's closed methods.
+  await ui.press({ key: 'down' })
+  expect(await highlighted(ui)).toEqual(['order.rb'])
+  await ui.unmount()
+
+  // Not focused: no highlight, and how to give the pane the keys.
+  const resting = await $.ui.mount(PANE)
+
+  expect(await highlighted(resting)).toEqual([])
+  expect(await drawn(resting)).toMatch(/ctrl\+x tab or \/code-map: browse/)
+  await resting.unmount()
+})
+
+// A map as an earlier run of this session saved it.
+const SAVED_MAP = (closed: boolean) =>
+  JSON.stringify({
+    files: [
+      {
+        path: `${CWD}/a.rb`,
+        added: 2,
+        removed: 0,
+        items: [{ name: 'a', kind: 'added', line: 1, end: 2, why: 'adds a' }],
+      },
+    ],
+    plan: [],
+    closed,
+  })
+
+test('started again, as by --continue, the map is as it was, and the pane shows it', async ($, on) => {
+  const { disk, saved, opened } = engine(on)
+  disk.set(`${CACHE}/map.json`, SAVED_MAP(false))
+  disk.set(`${CWD}/a.rb`, 'def a\nend\n')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+
+  expect(opened).toContain('code-map')
+
+  const ui = await $.ui.mount(PANE)
+
+  expect(await drawn(ui)).toContain('|a.rb|')
+  expect(await drawn(ui)).toContain('adds a')
+  await ui.unmount()
+
+  // A change after: saved with what came back.
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/b.rb`, content: 'def b\nend\n' })
+  await settle()
+  expect(saved.get(`${CACHE}/map.json`)).toContain(`${CWD}/a.rb`)
+  expect(saved.get(`${CACHE}/map.json`)).toContain(`${CWD}/b.rb`)
+})
+
+test('started again with the pane hidden, it stays hidden', async ($, on) => {
+  const { disk, opened } = engine(on)
+  disk.set(`${CACHE}/map.json`, SAVED_MAP(true))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+
+  expect(opened).not.toContain('code-map')
+})
+
+test('the pane names the key you bound to give it the keys', async ($, on) => {
+  const { disk } = engine(on)
+  disk.set(
+    '/home/me/.claude/keybindings.json',
+    JSON.stringify({ bindings: [{ context: 'Chat', bindings: { 'ctrl+g': 'abovePrompt:focus' } }] }),
+  )
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+
+  const ui = await $.ui.mount(PANE)
+
+  expect(await drawn(ui)).toMatch(/\|ctrl\+g or \/code-map: browse/)
+  await ui.unmount()
+})
+
+test('in the pane, l goes into a file and then its code; h comes back out', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
+
+  const ui = await $.ui.mount(browsing(12))
+
+  // l on a closed file opens it; l again goes to its first row.
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  await ui.press({ key: 'open' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  expect(await drawn(ui)).toContain('|+ |a| 1|')
+  await ui.press({ key: 'open' })
+  expect(await highlighted(ui)).toEqual(['a'])
+
+  // l on a method: its code, with d and u to scroll it.
+  await ui.press({ key: 'open' })
+  expect(await drawn(ui)).toContain('+def a|')
+  expect(await hotkeys(ui)).toEqual(['j', 'k', 'h', 'l', 'd', 'u'])
+
+  // h hides the code, then closes the file, the highlight going up to it.
+  await ui.press({ key: 'close' })
+  expect(await drawn(ui)).not.toContain('+def a|')
+  expect(await highlighted(ui)).toEqual(['a'])
+  await ui.press({ key: 'close' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  expect(await drawn(ui)).not.toContain('|+ |a| 1|')
+
+  // The file changed last closes too, and stays closed: j at the last row
+  // stays there.
+  await ui.press({ key: 'down' })
+  await ui.press({ key: 'close' })
+  expect(await highlighted(ui)).toEqual(['order.rb'])
+  expect(await drawn(ui)).not.toContain('Order#total')
+  await ui.press({ key: 'down' })
+  expect(await highlighted(ui)).toEqual(['order.rb'])
+  await ui.unmount()
+
+  // Back at the prompt, it opens again, as the file changed last.
+  const resting = await $.ui.mount(PANE)
+
+  expect(await drawn(resting)).toContain('Order#total')
+  await resting.unmount()
+})
+
+test("Enter shows the highlighted row's code beside the list: a method's lines, with what changed marked", async ($, on) => {
+  const { disk } = engine(on)
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+
+  const ui = await $.ui.mount(browsing(12))
+
+  // Enter on the file: its diff this session.
+  await enter(ui)
+  expect(await drawn(ui)).toContain('@@ -4,7 +4,7 @@')
+  expect(await drawn(ui)).toContain('|-    @price * 2|+    @price * 3|')
+  // j k h l, with d and u while the code shows, then Esc.
+  expect(await hotkeys(ui)).toEqual(['j', 'k', 'h', 'l', 'd', 'u'])
+  expect(await drawn(ui)).toMatch(/\| \|  \|Esc: back$/)
+
+  // On to its method: the code follows the highlight. Its lines, numbered
+  // as the file is now; the line removed where it was, with no number.
+  await ui.press({ key: 'down' })
+  expect(await highlighted(ui)).toEqual(['Order#total'])
+
+  const code = await drawn(ui)
+
+  expect(code).toContain('    6 |   def total|')
+  expect(code).toContain('|      |-    @price * 2|    7 |+    @price * 3|    8 |   end|')
+  expect(code).not.toContain('def self.build')
+
+  // Enter again: the code goes, the highlight stays.
+  await enter(ui)
+  expect(await drawn(ui)).not.toContain('@price * 3')
+  expect(await highlighted(ui)).toEqual(['Order#total'])
+  await ui.unmount()
+
+  // Back at the prompt the code goes, though it is on.
+  const shown = await $.ui.mount(browsing(12))
+
+  await enter(shown)
+  expect(await drawn(shown)).toContain('@price * 3')
+  await shown.unmount()
+
+  const resting = await $.ui.mount(PANE)
+
+  expect(await drawn(resting)).not.toContain('@price * 3')
+  await resting.unmount()
+})
+
+test('d and u scroll the code half its height; a method with nothing changed shows as it is', async ($, on) => {
+  const { disk } = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await $.tool.call({
     tool: 'Write',
     file_path: `${CWD}/b.rb`,
     content: `${Array.from({ length: 30 }, (_, at) => `# line ${at}`).join('\n')}\n`,
   })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\n  1\nend\n' })
 
-  // Wide: the diff beside the list.
-  const focusedPane = {
-    ...PANE,
-    props: { ...PANE.props, isFocused: true, bodyColumns: 160, scroll: { offset: 0, bodyRows: 9 } },
-  }
-  const ui = await $.ui.mount(focusedPane)
+  const ui = await $.ui.mount(browsing(9))
 
-  // The keys, as Buttons pressed by their letters; the file changed last
-  // highlighted.
-  expect(await hotkeys(ui)).toEqual(['n', 'p', 'd'])
-  expect(await drawn(ui)).toMatch(/Esc: back$/)
+  // b.rb's diff, its first 8 lines, then d and u.
+  await ui.press({ key: 'up' })
   expect(await highlighted(ui)).toEqual(['b.rb'])
-
-  await ui.press({ key: 'previous' })
-  expect(await highlighted(ui)).toEqual(['a.rb'])
-  // p at the top stays there.
-  await ui.press({ key: 'previous' })
-  expect(await highlighted(ui)).toEqual(['a.rb'])
-  await ui.press({ key: 'next' })
-  expect(await highlighted(ui)).toEqual(['b.rb'])
-
-  // d: b.rb's diff beside the list, its first 8 lines, then j and k.
-  await ui.press({ key: 'diff' })
+  await enter(ui)
   expect(await drawn(ui)).toContain('@@ -0,0 +1,30 @@|+# line 0|')
-  expect(await hotkeys(ui)).toEqual(['n', 'p', 'd', 'j', 'k'])
-  await ui.press({ key: 'down' })
+  await ui.press({ key: 'scroll down' })
   expect(await drawn(ui)).toContain('+# line 3|')
   expect(await drawn(ui)).not.toContain('+# line 2|')
-  await ui.press({ key: 'up' })
+  await ui.press({ key: 'scroll up' })
   expect(await drawn(ui)).toContain('+# line 0|')
-
-  // On to a.rb: its own diff, from its top.
-  await ui.press({ key: 'previous' })
-  expect(await drawn(ui)).toContain('+def a|')
   await ui.unmount()
 
-  // Not focused: no highlight, no diff though it is on, and how to give
-  // the pane the keys.
+  // a.rb's method, the file put back as it was before the session: no
+  // diff to mark, so its code as it stands.
+  disk.set(`${CWD}/a.rb`, 'def a\n  1\nend\n')
+
+  const again = await $.ui.mount(browsing(9))
+
+  // Down over b.rb, closed, to a.rb, then its method.
+  await again.press({ key: 'down' })
+  await again.press({ key: 'down' })
+  expect(await highlighted(again)).toEqual(['a'])
+  expect(await drawn(again)).toContain('    1 |+def a|    2 |+  1|    3 |+end|')
+  await again.unmount()
+})
+
+test('a file opens only with l, and stays open as the highlight leaves it', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
+
+  const ui = await $.ui.mount(browsing(12))
+
+  // From order.rb, open as the file changed last, up to a.rb: it stays
+  // closed until l, then both are open.
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['a.rb'])
+  expect(await drawn(ui)).not.toContain('|+ |a| 1|')
+  await ui.press({ key: 'open' })
+  expect(await drawn(ui)).toContain('|+ |a| 1|')
+  expect(await drawn(ui)).toContain('Order#total')
+  await ui.unmount()
+
+  // Back at the prompt, left on a file's row: the file changed last open.
   const resting = await $.ui.mount(PANE)
 
-  expect(await drawn(resting)).not.toContain('+def a|')
-  expect(await highlighted(resting)).toEqual([])
-  expect(await drawn(resting)).toMatch(/\/code-map or ctrl\+x tab: browse/)
+  expect(await drawn(resting)).not.toContain('|+ |a| 1|')
+  expect(await drawn(resting)).toContain('Order#total')
   await resting.unmount()
+
+  // Left on a method: its file open, as it was while browsing.
+  const again = await $.ui.mount(browsing(12))
+
+  await again.press({ key: 'open' })
+  await again.press({ key: 'open' })
+  expect(await highlighted(again)).toEqual(['a'])
+  await again.unmount()
+
+  const after = await $.ui.mount(PANE)
+
+  expect(await drawn(after)).toContain('|+ |a| 1|')
+  expect(await drawn(after)).not.toContain('Order#total')
+  await after.unmount()
+})
+
+test('a long list scrolls under the highlight, a row either side of it in view', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) {
+    await $.tool.call({ tool: 'Write', file_path: `${CWD}/${name}.txt`, content: `${name}\n` })
+  }
+
+  // Room for 5 rows and the keys'.
+  const ui = await $.ui.mount(browsing(6))
+
+  expect(await drawn(ui)).toMatch(/^▸\| \|d\.txt\|.*▌\| \|h\.txt\|/)
+  expect(await drawn(ui)).not.toContain('c.txt')
+
+  // Up to f: the list stays.
+  await ui.press({ key: 'up' })
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['f.txt'])
+  expect(await drawn(ui)).toMatch(/^▸\| \|d\.txt\|.*▌\| \|f\.txt\|/)
+
+  // Up to e, then d: kept a row from the top, the list comes down.
+  await ui.press({ key: 'up' })
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['d.txt'])
+  expect(await drawn(ui)).toMatch(/^▸\| \|c\.txt\|[^▌]*▌\| \|d\.txt\|/)
+  expect(await drawn(ui)).not.toContain('h.txt')
+  await ui.unmount()
 })
 
 test('/code-map moves the keys into the pane', async ($, on) => {
@@ -1575,13 +1856,13 @@ test('the file changed last is open; the others are a row each', async ($, on) =
   const ui = await $.ui.mount(PANE)
 
   // order.rb closed, with how many of its things changed; cart.rb open.
-  expect(await drawn(ui)).toContain('▸ |order.rb| 4 changes| +13| −0')
-  expect(await drawn(ui)).toContain('▾ |cart.rb')
+  expect(await drawn(ui)).toContain('▸| |order.rb| 4 changes| +13| −0')
+  expect(await drawn(ui)).toContain('▾| |cart.rb')
   expect(await drawn(ui)).toContain('Cart#add')
   expect(await drawn(ui)).not.toContain('Order#total')
   // The last row says how to browse them.
   expect(await drawn(ui)).toMatch(
-    /\|\/code-map or ctrl\+x tab: browse with n p d · \/code-map popup · \/walkthrough · \/code-map hide$/,
+    /\|ctrl\+x tab or \/code-map: browse · \/code-map popup · \/walkthrough · \/code-map hide$/,
   )
   await ui.unmount()
 
@@ -1596,7 +1877,7 @@ test('the file changed last is open; the others are a row each', async ($, on) =
   const again = await $.ui.mount(PANE)
 
   expect(await drawn(again)).toContain('Order#total')
-  expect(await drawn(again)).toContain('▸ |cart.rb| 2 changes')
+  expect(await drawn(again)).toContain('▸| |cart.rb| 2 changes')
   expect(await drawn(again)).not.toContain('Cart#add')
   await again.unmount()
 })
@@ -1627,8 +1908,8 @@ test('an approved plan shows what it will write, dim, until it is written', asyn
   const ui = await $.ui.mount(PANE)
 
   expect(await drawn(ui)).not.toContain('plan.md')
-  expect(await drawn(ui)).toContain('▸ |lib/cart.rb| 1 planned')
-  expect(await drawn(ui)).toContain('▸ |order.rb| 2 planned')
+  expect(await drawn(ui)).toContain('▸| |lib/cart.rb| 1 planned')
+  expect(await drawn(ui)).toContain('▸| |order.rb| 2 planned')
   // What the model sent that isn't a file with a path is dropped.
   expect(await drawn(ui)).not.toContain('no path')
 
@@ -1652,7 +1933,7 @@ test('an approved plan shows what it will write, dim, until it is written', asyn
   const after = await $.ui.mount(PANE)
 
   expect(await drawn(after)).toContain('~ |Order#total| 6')
-  expect(await drawn(after)).toContain('  · |Order#tax| planned')
+  expect(await drawn(after)).toContain(' | |· |Order#tax| planned')
   expect(await drawn(after)).not.toContain('|total| planned')
   await after.unmount()
 

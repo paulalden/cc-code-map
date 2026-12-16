@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 (2026-12-16)
+
+- **Move through every row:** ↑ and ↓, or j and k, move a highlight over
+  the files and the classes and methods in them, a yellow ▌ on a faint
+  tint. Held down, the list scrolls under it, a row either side in view.
+- **Keys as a file tree's:** j and k move; l goes in, opening a file, then
+  going to its first row, then showing its code; h comes back out, hiding
+  the code, then closing the file. A file opens only with l, and the
+  highlight passes over a closed one. n and p are gone, and ⏎ shows the
+  code, unlisted.
+- **The code beside the list:** the highlighted row's code, or below it in
+  a narrow pane; it follows the highlight. A method shows its own lines,
+  numbered, with what this session added in green and removed in red, as
+  the popup's preview does. A file shows its diff, as before. d and u,
+  PageDown and PageUp, and the wheel scroll it.
+- **A shorter key row:** `j: down k: up h: close l: open  Esc: back`.
+- **Your key:** bind `abovePrompt:focus` in `~/.claude/keybindings.json`
+  and the pane's last row, and its toast, name your key, not ctrl+x tab.
+- **Kept across a restart:** `--continue` and `--resume` bring the map back
+  as it was, with its plan, and the pane hidden if you had hidden it.
+
 ## 0.3.0 (2026-12-01)
 
 - **Browse the pane:** `/code-map`, or ctrl+x tab, gives the pane the keys.

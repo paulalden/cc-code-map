@@ -1,7 +1,7 @@
 {
   "name": "cc-code-map",
-  "version": "0.3.0",
-  "description": "A pane listing the files Claude changes and the classes and methods each change touches, browsable with each file's diff beside it",
+  "version": "0.4.0",
+  "description": "A pane listing the files Claude changes and the classes and methods each change touches: browse it as a file tree with j, k, h and l, each one's code beside it with what changed marked",
   "author": {
     "name": "Paul Alden"
   },
@@ -29,7 +29,7 @@
     "changed": {
       "type": "string",
       "title": "Changed colour",
-      "description": "The ~ mark, and the pointer on the file the pane's keys are on. A hex code, a colour name or ansi256(N).",
+      "description": "The ~ mark, and the ▌ on the row the pane's highlight is on. A hex code, a colour name or ansi256(N).",
       "default": "#ebcb8b"
     },
     "quiet": {
@@ -41,7 +41,7 @@
     "picked": {
       "type": "string",
       "title": "Picked tint",
-      "description": "Behind the file the pane's keys are on. A hex code, a colour name or ansi256(N).",
+      "description": "Behind the row the pane's highlight is on. A hex code, a colour name or ansi256(N).",
       "default": "#343942"
     },
     "background": {

@@ -19,9 +19,25 @@ const WALKTHROUGH = 'cc-code-map:walkthrough'
 // Docked beside a fullscreen transcript, it takes the dock's height.
 const ROWS = 8
 const MAX_ROWS = 16
-// A pane at least this wide has the diff beside the list; narrower, as
+// A pane at least this wide has the code beside the list; narrower, as
 // docked beside the transcript, below it, the width of the pane.
 const SIDE_BY_SIDE_COLUMNS = 120
+// As the highlight moves, the list keeps this many rows either side of it
+// in view, where there are any.
+const MARGIN = 1
+// Each row's mark is a Button on the pane's focus ring, keyed by the slot
+// it is drawn in, counted from the top: the ring keeps its slot as the
+// list scrolls under it.
+const SLOT = 'slot '
+// The ring is put back on the highlight a moment after a redraw, once the
+// rows it lands on are drawn.
+const REFOCUS_MS = 50
+// A pane at least this wide names its keys in full: about 66 columns, with
+// the code showing. Narrower, the short words, about 35.
+const KEYS_COLUMNS = 72
+// The key that gives a pane the keys from the prompt: Claude Code's own,
+// unless ~/.claude/keybindings.json binds another.
+const FOCUS_KEY = 'ctrl+x tab'
 // Below the list, the list keeps this share of the rows, and at least the
 // fewest.
 const LIST_SHARE = 0.35
@@ -1057,6 +1073,28 @@ const coloursOf = (options: Readonly<Record<string, unknown>>, isTmux: boolean):
   return isTmux && chosen.picked === COLOURS.picked ? { ...chosen, picked: PICKED_UNDER_TMUX } : chosen
 }
 
+// The key you give a pane the keys with, at the prompt: the first your
+// ~/.claude/keybindings.json binds to it, else Claude Code's own.
+async function focusKeyOf($: EngineInterface, home: string): Promise<string> {
+  if (home === '') return FOCUS_KEY
+
+  try {
+    const blocks: unknown = JSON.parse(String(await $.fs.read(`${home}/.claude/keybindings.json`)))?.bindings
+
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+      if (block?.context !== 'Chat' || typeof block.bindings !== 'object' || block.bindings === null) continue
+
+      const key = Object.entries(block.bindings).find(([, action]) => action === 'abovePrompt:focus')?.[0]
+
+      if (key !== undefined) return key
+    }
+  } catch {
+    // No file, or not JSON: Claude Code's own key.
+  }
+
+  return FOCUS_KEY
+}
+
 const NAMED: Record<string, number> = {
   black: 30,
   red: 31,
@@ -1088,11 +1126,13 @@ const sgrOf = (colour: string): string => {
   return String(NAMED[colour.toLowerCase()] ?? 39)
 }
 
+// Each row's `path` is its file's key: the file's path, or for a planned
+// file the plan's.
 type Row =
   | {
       type: 'file'
-      // The file's path, or for a planned file the plan's.
       key: string
+      path: string
       label: string
       // Absent for a file the plan names and nothing has written yet, which
       // has the plan's entry instead.
@@ -1101,32 +1141,34 @@ type Row =
       isOpen: boolean
       count: number
     }
-  | { type: 'item'; key: string; item: MapItem }
-  | { type: 'why'; key: string; text: string }
-  | { type: 'planned'; key: string; item: PlanItem }
+  | { type: 'item'; key: string; path: string; item: MapItem }
+  | { type: 'why'; key: string; path: string; text: string }
+  | { type: 'planned'; key: string; path: string; item: PlanItem }
 
-// The pane opens one file, the one picked or else the file changed last;
-// the popup opens every file.
+// The pane opens the files it is given, or else the file changed last; the
+// popup opens every file.
 const rowsOf = (
   list: readonly MapFile[],
   plans: readonly PlanFile[],
   cwd: string,
   home: string,
   isAllOpen: boolean,
-  picked?: string,
+  opened?: ReadonlySet<string>,
 ): Row[] => {
-  const opened = picked ?? list[list.length - 1]?.path
+  const newest = list[list.length - 1]?.path
+  const isOpen = (path: string) => isAllOpen || (opened === undefined ? path === newest : opened.has(path))
   const rows: Row[] = []
 
   // Planned files nothing has written yet, at the top: still to come.
   for (const want of plans) {
     if (list.some(file => samePath(file.path, want.path, cwd, home))) continue
 
-    const open = isAllOpen || want.path === opened
+    const open = isOpen(want.path)
 
     rows.push({
       type: 'file',
       key: want.path,
+      path: want.path,
       label: want.path,
       plan: want,
       isOpen: open,
@@ -1135,7 +1177,7 @@ const rowsOf = (
 
     if (open) {
       for (const item of want.items) {
-        rows.push({ type: 'planned', key: `${want.path} ${item.name}`, item })
+        rows.push({ type: 'planned', key: `${want.path} ${item.name}`, path: want.path, item })
       }
     }
   }
@@ -1146,12 +1188,14 @@ const rowsOf = (
     const waiting = (want?.items ?? []).filter(
       item => !file.items.some(done => sameName(done.name, item.name)),
     )
-    const open = isAllOpen || file.path === opened
+    const open = isOpen(file.path)
+    const path = file.path
 
     rows.push({
       type: 'file',
-      key: file.path,
-      label: labelOf(file.path, file.root, cwd, home),
+      key: path,
+      path,
+      label: labelOf(path, file.root, cwd, home),
       file,
       isOpen: open,
       count: file.items.length + waiting.length,
@@ -1160,19 +1204,19 @@ const rowsOf = (
     if (!open) continue
 
     if (file.why !== undefined && file.items.length === 0) {
-      rows.push({ type: 'why', key: `${file.path} why`, text: file.why })
+      rows.push({ type: 'why', key: `${path} why`, path, text: file.why })
     }
 
     for (const item of file.items) {
-      rows.push({ type: 'item', key: `${file.path} ${item.name}`, item })
+      rows.push({ type: 'item', key: `${path} ${item.name}`, path, item })
 
       if (item.why !== undefined) {
-        rows.push({ type: 'why', key: `${file.path} ${item.name} why`, text: item.why })
+        rows.push({ type: 'why', key: `${path} ${item.name} why`, path, text: item.why })
       }
     }
 
     for (const item of waiting) {
-      rows.push({ type: 'planned', key: `${file.path} ${item.name} planned`, item })
+      rows.push({ type: 'planned', key: `${path} ${item.name} planned`, path, item })
     }
   }
 
@@ -1252,13 +1296,30 @@ type Where = {
   // Each file's diff this session, kept here too, so the pane shows it
   // outside tmux.
   diffs: Map<string, string>
-  // What the pane browses: the file picked, absent for the one changed
-  // last; whether its diff shows beside the list, and from which line.
-  picked?: string
-  isDiffShown: boolean
-  diffTop: number
-  // Each file's diff as last built, until the file or the turn changes.
+  // What the pane browses: the row highlighted, by its key and its file's,
+  // absent for the file changed last; the files l opened while the pane has
+  // the keys; the files h closed, the file changed last among them, which
+  // stay closed until l; whether the highlighted row's code shows beside
+  // the list, and from which line.
+  cursor?: { path: string; key: string }
+  opened: Set<string>
+  shut: Set<string>
+  // The key that gives the pane the keys from the prompt, as you bound it.
+  focusKey: string
+  isCodeShown: boolean
+  codeTop: number
+  // The list as last drawn while browsing: its first row the highlight
+  // stops on, by its place among those rows, and the rows it had room for;
+  // the slot the pane's focus ring is on, as far as the map knows, absent
+  // off the rows; and whether the pane had the keys.
+  first?: number
+  listRoom: number
+  ring?: number
+  isFocused: boolean
+  // Each file's diff as last built, until the file or the turn changes;
+  // and its whole diff, every line of it in it, for a method's code.
   views: Map<string, DiffView>
+  wholes: Map<string, Whole | null>
   // Each folder's repository, as found: null for none.
   roots: Map<string, string | null>
   // The map's colours, from the options.
@@ -1275,6 +1336,16 @@ type DiffView = {
   // file's last commit.
   source: 'session' | 'uncommitted' | 'kept' | 'commit' | 'none'
 }
+
+// A file's whole diff, read line by line: each line marked as the diff
+// marks it, and numbered as in the file now. A line removed takes the
+// number of the line it was just above.
+type Whole = { mark: ' ' | '+' | '-'; text: string; line: number }[]
+
+// What shows beside the list for the highlighted row: lines of a diff or
+// of code, a line saying where they came from, or why there are none.
+type CodeLine = { number?: string; text: string; colour?: 'added' | 'removed' | 'quiet' }
+type CodeView = { lines: CodeLine[]; note?: string; empty?: string }
 
 // A file with nothing to diff from: no copy, as for one changed before
 // the map kept them, and no git record, as for an ignored file.
@@ -1493,13 +1564,9 @@ async function savedList($: EngineInterface, where: Where): Promise<void> {
   if (dir === undefined) return
 
   await queued($, where, 'writing the popup list', async () => {
-    const { text, start } = popupList(
-      await read($, files),
-      await read($, plan),
-      where.cwd,
-      where.home,
-      where.colours,
-    )
+    const list = await read($, files)
+    const plans = await read($, plan)
+    const { text, start } = popupList(list, plans, where.cwd, where.home, where.colours)
     // The popup's own colours, for its preview: each name, =, its escape.
     const colours = (['added', 'removed', 'changed', 'quiet'] as const)
       .map(key => `${key}=${sgrOf(where.colours[key])}\n`)
@@ -1508,7 +1575,55 @@ async function savedList($: EngineInterface, where: Where): Promise<void> {
     await $.fs.write(`${dir}/list`, text)
     await $.fs.write(`${dir}/start`, `${start}\n`)
     await $.fs.write(`${dir}/colours`, colours)
+    // The map itself, read back when the session starts again: Claude Code
+    // keeps no plugin state between runs, so --continue and --resume would
+    // start it empty.
+    const map: SavedMap = { files: list, plan: plans, closed: await read($, closed) }
+
+    await $.fs.write(`${dir}/${MAP_FILE}`, `${JSON.stringify(map)}\n`)
   })
+}
+
+// The map as savedList keeps it in the session's folder.
+type SavedMap = { files: MapFile[]; plan: PlanFile[]; closed: boolean }
+
+const MAP_FILE = 'map.json'
+
+// A session started again, by --continue or --resume, with no map held:
+// the map as it last saved it, if it did. Says whether it found files.
+async function restored($: EngineInterface, where: Where): Promise<boolean> {
+  const dir = where.dir
+
+  if (dir === undefined || (await read($, files)).length > 0) return false
+
+  let saved: Partial<SavedMap>
+
+  try {
+    saved = JSON.parse(String(await $.fs.read(`${dir}/${MAP_FILE}`)))
+  } catch {
+    // None saved, or not whole: the map starts empty.
+    return false
+  }
+
+  const isShaped = (one: unknown): boolean =>
+    typeof one === 'object' &&
+    one !== null &&
+    typeof (one as { path?: unknown }).path === 'string' &&
+    Array.isArray((one as { items?: unknown }).items)
+  const list = Array.isArray(saved.files) ? saved.files.filter(isShaped) : []
+  const plans = Array.isArray(saved.plan) ? saved.plan.filter(isShaped) : []
+
+  if (plans.length > 0 && (await read($, plan)).length === 0) await update($, plan, () => plans)
+  if (saved.closed === true) await update($, closed, () => true)
+  if (list.length > 0) await update($, files, () => list)
+
+  return list.length > 0
+}
+
+// Hides the pane, or lets it show again, kept with the map.
+async function hidden($: EngineInterface, where: Where, isHidden: boolean): Promise<void> {
+  await update($, closed, () => isHidden)
+  void savedList($, where)
 }
 
 // Adds a change to its file's diff, which starts again for a file new to
@@ -1551,6 +1666,7 @@ async function savedDiff(
 
     where.diffs.set(path, text)
     where.views.delete(path)
+    where.wholes.delete(path)
 
     if (dir !== undefined) await $.fs.write(at, text)
   })
@@ -1628,6 +1744,7 @@ async function keptBefore($: EngineInterface, where: Where, path: string, result
 // all of this session's change to it: so the two agree.
 async function recounted($: EngineInterface, where: Where, path: string): Promise<void> {
   where.views.delete(path)
+  where.wholes.delete(path)
 
   const view = await diffOf($, where, path)
 
@@ -1703,6 +1820,120 @@ async function gitDiffOf(
   return lines.length > 0
     ? { lines, note: `No changes now. Its last commit, ${last.split('\n')[0]}:`, source: 'commit' }
     : { lines: [], source: 'none' }
+}
+
+// A file's whole diff, built once until the file or the turn changes.
+async function wholeOf($: EngineInterface, where: Where, path: string): Promise<Whole | null> {
+  const known = where.wholes.get(path)
+
+  if (known !== undefined) return known
+
+  const whole = await builtWhole($, where, path)
+
+  where.wholes.set(path, whole)
+
+  return whole
+}
+
+// All this session did to a file, with every line of the file in it, as
+// the popup reads it for a method: from the file as it was before this
+// session first changed it, else git's changes not yet committed. Null
+// where neither has a change, or it is too long to read whole.
+async function builtWhole($: EngineInterface, where: Where, path: string): Promise<Whole | null> {
+  const before = where.dir === undefined ? undefined : `${where.dir}/${beforeName(path)}`
+  const isKept = before !== undefined && (await $.fs.exists(before).catch(() => false))
+  const now = (await $.fs.exists(path).catch(() => false)) ? path : '/dev/null'
+  const ran = await $.process
+    .run(
+      isKept
+        ? ['diff', '-U1000000', before, now]
+        : ['git', '-C', path.slice(0, path.lastIndexOf('/')), 'diff', '-U1000000', 'HEAD', '--', path],
+    )
+    .catch(() => undefined)
+
+  // diff: 0, the same; 1, they differ; 2, trouble. git: 0.
+  if (ran === undefined || ran.exitCode > (isKept ? 1 : 0) || ran.isStdoutTruncated) return null
+
+  const whole: Whole = []
+  let line = 0
+
+  for (const text of hunksOf(ran.stdout)) {
+    const at = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(text)
+
+    if (at) {
+      line = Number(at[1]) - 1
+    } else if (text.startsWith('-')) {
+      whole.push({ mark: '-', text: text.slice(1), line: line + 1 })
+    } else if (text.startsWith('+') || text.startsWith(' ')) {
+      line += 1
+      whole.push({ mark: text[0] === '+' ? '+' : ' ', text: text.slice(1), line })
+    }
+  }
+
+  return whole.length > 0 ? whole : null
+}
+
+// A line number as the popup prints it: five wide.
+const numbered = (line: number): string => String(line).padStart(5)
+
+// What shows beside the list for the highlighted row. A file, or a thing
+// removed from it: its diff this session. A method: its code, from its
+// first line to its last, with what this session did to it marked, lines
+// added green and lines removed red where they were. Planned: not yet.
+async function codeFor($: EngineInterface, where: Where, row: Row): Promise<CodeView> {
+  if (row.type === 'planned' || (row.type === 'file' && row.file === undefined)) {
+    const why = row.type === 'planned' ? row.item.why : row.plan?.why
+
+    return { lines: [], empty: why === undefined ? 'Planned: not written yet.' : `Planned: not written yet. ${why}` }
+  }
+
+  const item = row.type === 'item' ? row.item : undefined
+
+  if (item === undefined || item.kind === 'removed' || item.line === undefined) {
+    const diff = await diffOf($, where, row.path)
+
+    return {
+      lines: diff.lines.map(text => ({
+        text,
+        colour: text.startsWith('+')
+          ? 'added'
+          : text.startsWith('-')
+            ? 'removed'
+            : text.startsWith('@@')
+              ? 'quiet'
+              : undefined,
+      })),
+      note: diff.note,
+      empty: diff.source === 'none' ? NO_RECORD : 'No changes to this file.',
+    }
+  }
+
+  const from = Math.max(item.line, 1)
+  const inside = (line: number) => line >= from && (item.end === undefined || line <= item.end)
+  const whole = await wholeOf($, where, row.path)
+  const marked = (whole ?? []).filter(one => inside(one.line))
+
+  if (marked.length > 0) {
+    return {
+      lines: marked.map(one => ({
+        number: one.mark === '-' ? '     ' : numbered(one.line),
+        text: `${one.mark}${one.text}`,
+        colour: one.mark === '+' ? 'added' : one.mark === '-' ? 'removed' : undefined,
+      })),
+    }
+  }
+
+  // Nothing this session marked in it: its code as it stands.
+  const text = await $.fs.read(row.path).then(String, () => undefined)
+
+  if (text === undefined) return { lines: [], empty: 'The file is gone.' }
+
+  return {
+    lines: text
+      .split('\n')
+      .slice(from - 1, item.end)
+      .map((code, at) => ({ number: numbered(from + at), text: ` ${code}` })),
+  }
 }
 
 // The pane's rows for the file changed last, from its name to the last
@@ -1788,6 +2019,7 @@ async function headOf($: EngineInterface, path: string): Promise<string | undefi
 // for git's diff, its last commit. Each thing keeps its line.
 async function refreshed($: EngineInterface, where: Where): Promise<void> {
   where.views.clear()
+  where.wholes.clear()
 
   const list = await read($, files)
   // By path: the file as read, and as read again.
@@ -1875,14 +2107,12 @@ function logged($: EngineInterface, what: string, error: unknown): void {
   $.ui.log(`${what}: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
 }
 
-// The pane's rows: room for the diff while it shows, else for the file
-// picked or changed last.
+// The pane's rows: room for the code while it shows, else for the file
+// browsed or changed last.
 async function paneRows($: EngineInterface, where: Where): Promise<number> {
-  if (where.isDiffShown) return MAX_ROWS
+  if (where.isCodeShown) return MAX_ROWS
 
-  const rows = rowsOf(await read($, files), await read($, plan), where.cwd, where.home, false, where.picked)
-
-  return rowsWanted(rows)
+  return rowsWanted((await paneView($, where, false)).rows)
 }
 
 // Opens the pane, or sizes it again, unless you hid it. The file changed
@@ -1893,38 +2123,197 @@ async function reveal($: EngineInterface, where: Where): Promise<void> {
   if (pane?.isFocused) return
   if (!pane && (await read($, closed))) return
 
-  where.picked = undefined
-  where.diffTop = 0
+  where.cursor = undefined
+  where.codeTop = 0
   await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
 }
 
-// Each file's row in the pane, in order: the keys n and p move along them.
-const fileKeys = (rows: readonly Row[]): string[] =>
-  rows.flatMap(row => (row.type === 'file' ? [row.key] : []))
+// The pane's list as browsed: its rows; the rows the highlight stops on,
+// every row but a change's line, by their place among the rows; and the
+// highlighted one, by its place among those. Which files are open: see
+// paneView.
+type PaneView = { rows: Row[]; stops: number[]; at: number }
 
-// n and p: the next or the one before, stopping at either end.
-function browsed($: EngineInterface, where: Where, keys: readonly string[], from: string, by: number) {
-  const at = keys.indexOf(from)
+async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): Promise<PaneView> {
+  const list = await read($, files)
+  const plans = await read($, plan)
+  // The file changed last, or with none, the last a plan names.
+  const heads = rowsOf(list, plans, where.cwd, where.home, false, new Set()).filter(row => row.type === 'file')
+  const newest = (heads.filter(row => row.type === 'file' && row.file !== undefined).pop() ?? heads.pop())?.key
 
-  where.picked = keys[Math.min(Math.max(at + by, 0), keys.length - 1)]
-  where.diffTop = 0
-  $.ui.invalidate('ui.render')
+  // Its file gone, as when a plan is replaced: back to the file changed last.
+  if (where.cursor !== undefined && !heads.some(row => row.key === where.cursor?.path)) where.cursor = undefined
+
+  // Browsing, as a file tree: the file changed last and the files l opened,
+  // less those h closed, and the file of a method the highlight is on. The
+  // highlight passes over a closed file. At rest, the file of a method the
+  // highlight was left on, else the file changed last.
+  const inFile = where.cursor !== undefined && where.cursor.key !== where.cursor.path ? where.cursor.path : undefined
+  const opened = new Set<string>()
+
+  if (isBrowsing) {
+    opened.add(newest ?? '')
+    for (const path of where.opened) opened.add(path)
+    if (inFile !== undefined) opened.add(inFile)
+    for (const path of where.shut) opened.delete(path)
+  } else {
+    opened.add(inFile ?? newest ?? '')
+  }
+
+  const rows = rowsOf(list, plans, where.cwd, where.home, false, opened)
+  const stops = rows.flatMap((row, at) => (row.type === 'why' ? [] : [at]))
+  const placeOf = (key: string | undefined) => stops.findIndex(at => rows[at]?.key === key)
+  // The row highlighted; gone, as a method renamed, its file's; else the
+  // file changed last.
+  const at = [where.cursor?.key, where.cursor?.path, newest].map(placeOf).find(found => found !== -1) ?? 0
+
+  return { rows, stops, at }
 }
 
-// d: the diff beside the list, or not; the pane takes more rows for it.
-function diffToggled($: EngineInterface, where: Where, picked: string) {
-  where.isDiffShown = !where.isDiffShown
-  where.picked = picked
-  where.diffTop = 0
-  void paneRows($, where)
-    .then(rows => $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows }))
-    .catch(error => logged($, 'sizing the pane', error))
-  $.ui.invalidate('ui.render')
+// Where the list starts, by its first row the highlight stops on: as near
+// `from` as keeps the highlight in view with a row either side of it,
+// where there is one, and leaves no room empty below the last row.
+const framed = (view: PaneView, room: number, from: number): number => {
+  const { rows, stops, at } = view
+  const last = stops.length - 1
+
+  if (last < 0) return 0
+
+  // The last line that must show: the first of the row after the
+  // highlight's, or at the end, the highlight's own last line.
+  const below = at + MARGIN <= last ? stops[at + MARGIN]! : (stops[at + 1] ?? rows.length) - 1
+  let first = Math.min(Math.max(from, 0), Math.max(at - MARGIN, 0))
+
+  while (first < at && below - stops[first]! + 1 > room) first += 1
+  while (first > 0 && rows.length - stops[first - 1]! <= room) first -= 1
+
+  return first
 }
 
-// j and k: the diff half its height down or up.
-function diffScrolled($: EngineInterface, where: Where, by: number) {
-  where.diffTop = Math.max(where.diffTop + by, 0)
+// The key of the Button in a slot, and the slot a key names; undefined
+// for another of the pane's Buttons.
+const slotKey = (slot: number): string => `${SLOT}${slot}`
+const slotOf = (key: string | undefined): number | undefined =>
+  key?.startsWith(SLOT) ? Number(key.slice(SLOT.length)) : undefined
+
+// The highlight moved to another row, as `to` names it among the rows the
+// highlight stops on, given where the list starts: its code starts at its
+// top, and the list keeps a row either side of it in view. Says the slot it
+// is then drawn in.
+async function moved(
+  $: EngineInterface,
+  where: Where,
+  to: (view: PaneView, first: number) => number,
+): Promise<number> {
+  const before = await paneView($, where, true)
+  const from = framed(before, where.listRoom, where.first ?? before.at - 1)
+  const at = Math.min(Math.max(to(before, from), 0), Math.max(before.stops.length - 1, 0))
+  const row = before.rows[before.stops[at] ?? -1]
+
+  if (row !== undefined && row.key !== where.cursor?.key) {
+    where.cursor = { path: row.path, key: row.key }
+    where.codeTop = 0
+  }
+
+  const after = await paneView($, where, true)
+
+  where.first = framed(after, where.listRoom, from)
+  $.ui.invalidate('ui.render')
+
+  return after.at - where.first
+}
+
+// The pane's focus ring onto the highlight, where it is not: as a key
+// moves it, or the list changes under it.
+async function refocused($: EngineInterface, where: Where, slot: number, after = 0): Promise<void> {
+  if (where.ring === slot && after === 0) return
+
+  where.ring = slot
+
+  try {
+    if (after > 0) await $.clock.sleep(after)
+
+    await $.ui.focus({ requestId: PANE, key: slotKey(slot) })
+  } catch (error) {
+    logged($, 'moving the highlight', error)
+  }
+}
+
+// j and k: one row down or up, stopping at either end. ↑ and ↓ move it
+// the same way, through the ring: see the ui.focus hook.
+async function stepped($: EngineInterface, where: Where, by: number): Promise<void> {
+  await refocused($, where, await moved($, where, view => view.at + by))
+}
+
+// The highlighted row's code beside the list, shown or hidden; the pane
+// takes more rows for it.
+async function codeShown($: EngineInterface, where: Where, isShown: boolean): Promise<void> {
+  where.isCodeShown = isShown
+  where.codeTop = 0
+  $.ui.invalidate('ui.render')
+  await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
+}
+
+// h and l, as in a file tree. l goes in: it opens the highlighted file,
+// then goes to its first row, then shows that row's code. h comes back
+// out: it hides the code, then closes the file, the highlight going up to
+// it. A file h closed stays closed while you browse.
+async function folded($: EngineInterface, where: Where, isOpening: boolean): Promise<void> {
+  const view = await paneView($, where, true)
+  const row = view.rows[view.stops[view.at] ?? -1]
+
+  if (row === undefined) return
+
+  if (isOpening) {
+    const next = view.rows[view.stops[view.at + 1] ?? -1]
+    const hasRows = next !== undefined && next.type !== 'file' && next.path === row.path
+
+    if (row.type === 'file' && !row.isOpen) {
+      where.shut.delete(row.path)
+      where.opened.add(row.path)
+      await refocused($, where, await moved($, where, now => now.at))
+    } else if (row.type === 'file' && hasRows) {
+      await stepped($, where, 1)
+    } else if (!where.isCodeShown) {
+      await codeShown($, where, true)
+    }
+
+    return
+  }
+
+  if (where.isCodeShown) return codeShown($, where, false)
+
+  where.shut.add(row.path)
+  where.opened.delete(row.path)
+
+  const slot = await moved($, where, ({ rows, stops }) =>
+    stops.findIndex(at => rows[at]?.type === 'file' && rows[at]?.path === row.path),
+  )
+
+  await refocused($, where, slot)
+}
+
+// Enter, or a click, on a row: on the highlighted one, its code beside the
+// list shows or goes; on another, the highlight moves there and its code
+// shows. The pane takes more rows for the code.
+async function rowPressed($: EngineInterface, where: Where, key: string): Promise<void> {
+  const view = await paneView($, where, true)
+
+  if (view.rows[view.stops[view.at] ?? -1]?.key === key) {
+    where.isCodeShown = !where.isCodeShown
+    where.codeTop = 0
+    $.ui.invalidate('ui.render')
+  } else {
+    where.isCodeShown = true
+    await refocused($, where, await moved($, where, next => next.stops.findIndex(at => next.rows[at]?.key === key)))
+  }
+
+  await $.ui.open({ id: PANE, title: TITLE, backgroundColor: where.colours.background, rows: await paneRows($, where) })
+}
+
+// d and u, PageDown and PageUp, the wheel: the code down or up.
+function codeScrolled($: EngineInterface, where: Where, by: number) {
+  where.codeTop = Math.max(where.codeTop + by, 0)
   $.ui.invalidate('ui.render')
 }
 
@@ -1936,12 +2325,18 @@ export const register: Register = (on, options) => {
     home: '',
     queue: Promise.resolve(),
     diffs: new Map(),
-    isDiffShown: false,
-    diffTop: 0,
+    opened: new Set(),
+    shut: new Set(),
+    focusKey: FOCUS_KEY,
+    isCodeShown: false,
+    codeTop: 0,
+    listRoom: ROWS - 1,
+    isFocused: false,
     session: '',
     isBackground: false,
     roots: new Map(),
     views: new Map(),
+    wholes: new Map(),
     colours: coloursOf(options, false),
   }
   // Your last few messages, so a change's one line can say what it was for.
@@ -1958,12 +2353,15 @@ export const register: Register = (on, options) => {
 
     where.cwd = e.cwd
     where.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+    where.focusKey = await focusKeyOf($, where.home)
     where.session = (await $.session.id().catch(() => '')).replace(/[^A-Za-z0-9_-]/g, '')
     where.isBackground = kind === 'bg'
     where.colours = coloursOf(options, Boolean(await $.env.get('TMUX').catch(() => undefined)))
     where.dir =
       where.home === '' || where.session === '' ? undefined : `${cacheOf(where.home)}/sessions/${where.session}`
     seated(where, pane === '' ? undefined : pane)
+    // Started again, as by --continue: the map as it was.
+    const isRestored = await restored($, where)
     // Claude's own files, mapped before the map left them out, go; files
     // mapped before the map knew their repository learn it.
     const kept = (await read($, files)).filter(file => !isClaudesOwn(file.path, where.cwd, where.home))
@@ -1980,6 +2378,8 @@ export const register: Register = (on, options) => {
     await update($, files, () => rooted)
     // Reloaded, or resumed: the list as the map holds it.
     await savedList($, where)
+    // Restored, the pane shows it again, unless you had hidden it.
+    if (isRestored) void queued($, where, 'showing the map again', () => reveal($, where))
     void queued($, where, 'recovering older diffs', () => recovered($, where))
     void queued($, where, 'pointing the pane at this session', () => pointed($, where, false))
     void queued($, where, 'tidying the popup files', () => tidied($, where))
@@ -2029,9 +2429,12 @@ export const register: Register = (on, options) => {
     // The keys go to a pane only over an empty prompt, which holds the
     // command until it has run: asked for a moment after.
     if (args === '') {
-      await update($, closed, () => false)
-      where.picked = undefined
-      where.diffTop = 0
+      await hidden($, where, false)
+      where.cursor = undefined
+      where.opened.clear()
+      where.shut.clear()
+      where.first = undefined
+      where.codeTop = 0
 
       const rows = await paneRows($, where)
 
@@ -2044,7 +2447,7 @@ export const register: Register = (on, options) => {
 
         const pane = (await $.ui.panes()).find(one => one.id === PANE)
 
-        if (!pane?.isFocused) $.ui.toast('Code map: press ctrl+x tab to browse it.')
+        if (!pane?.isFocused) $.ui.toast(`Code map: press ${where.focusKey} to browse it.`)
       })().catch(error => logged($, 'moving the keys into the pane', error))
 
       return {}
@@ -2058,14 +2461,14 @@ export const register: Register = (on, options) => {
       const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
 
       if (args === 'hide' || (args === 'pane' && isOpen)) {
-        await update($, closed, () => true)
+        await hidden($, where, true)
 
         if (isOpen) await $.ui.close({ id: PANE })
 
         return { text: 'Code map pane hidden. /code-map show brings it back.' }
       }
 
-      await update($, closed, () => false)
+      await hidden($, where, false)
       await reveal($, where)
 
       return { text: 'Code map pane shown. /code-map hide hides it.' }
@@ -2139,7 +2542,7 @@ export const register: Register = (on, options) => {
 
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin.kind === 'person') {
-      await update($, closed, () => true)
+      await hidden($, where, true)
     }
 
     return next(e)
@@ -2270,55 +2673,168 @@ export const register: Register = (on, options) => {
     return { ...base, text: `${base.text}\n\n${map}${diffs}` }
   })
 
+  // ↑ and ↓ in the pane: its focus ring walks the rows' Buttons, each keyed
+  // by its slot. The highlight follows. At the edge of what shows, the ring
+  // stays in its slot and the list scrolls under it, so the next row comes
+  // to it. The ring keeps off the keys' Buttons, which have their letters.
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const slot = slotOf(e.element)
+
+    // One of Claude Code's own stops, as the pane's ✕.
+    if (e.element === undefined) {
+      where.ring = undefined
+
+      return next(e)
+    }
+
+    if (slot === undefined) return {}
+
+    // Put there by the map, or the pane given the keys.
+    if (e.origin.kind !== 'person') {
+      where.ring = slot
+
+      return next(e)
+    }
+
+    const wanted = await moved($, where, (_, first) => first + slot)
+
+    if (wanted === slot) {
+      where.ring = slot
+
+      return next(e)
+    }
+
+    // The list scrolled: the ring stays, and the row it wanted comes to it.
+    // Rarely, it goes elsewhere.
+    if (wanted !== where.ring) void refocused($, where, wanted)
+
+    return {}
+  })
+
+  // PageDown and PageUp, and the wheel, over the pane: the code beside the
+  // list, while it shows.
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (!where.isCodeShown || !where.isFocused) return next(e)
+
+    codeScrolled($, where, e.by)
+
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const list = await read($, files)
-    const plans = await read($, plan)
-    const keys = fileKeys(rowsOf(list, plans, where.cwd, where.home, false))
-    const newest = list[list.length - 1]?.path ?? keys[keys.length - 1] ?? ''
-    const picked = where.picked !== undefined && keys.includes(where.picked) ? where.picked : newest
-    const rows = rowsOf(list, plans, where.cwd, where.home, false, picked)
     const c = where.colours
+    const isFocused = e.props.isFocused
+    const isRegained = isFocused && !where.isFocused
+
+    // Back at the prompt: the files opened or closed while browsing go back
+    // to how they were, and the list is drawn again from just above the
+    // highlight.
+    if (!isFocused) {
+      where.opened.clear()
+      where.shut.clear()
+      where.first = undefined
+      where.ring = undefined
+    }
+
+    where.isFocused = isFocused
+
+    const view = await paneView($, where, isFocused)
+    const { rows, stops } = view
 
     if (rows.length === 0) {
       return <Text color={c.quiet}>No code changed yet.</Text>
     }
 
-    const isFocused = e.props.isFocused
     // The rows the pane has room for, less the last, the keys'.
     const room = Math.max(e.props.scroll.bodyRows - 1, 1)
 
-    // The picked file's diff while the pane has the keys: back at the
+    // The highlighted row's code while the pane has the keys: back at the
     // prompt, the pane stays quiet. Beside the list in a wide pane; below
-    // it, the pane's width, in a narrow one. j and k move it half its
-    // height.
-    const showsDiff = where.isDiffShown && isFocused
-    const isStacked = showsDiff && e.props.bodyColumns < SIDE_BY_SIDE_COLUMNS
-    const diff: DiffView = showsDiff ? await diffOf($, where, picked) : { lines: [], source: 'none' }
+    // it, the pane's width, in a narrow one.
+    const showsCode = where.isCodeShown && isFocused
+    const isStacked = showsCode && e.props.bodyColumns < SIDE_BY_SIDE_COLUMNS
     // Below, the list takes its share, and a rule parts the two.
-    // A short list leaves its rows to the diff.
+    // A short list leaves its rows to the code.
     const listRoom = isStacked
       ? Math.min(Math.max(Math.floor(room * LIST_SHARE), LIST_ROWS), Math.max(room - LIST_ROWS - 1, 1), rows.length)
       : room
+    const first = framed(view, listRoom, (isFocused ? where.first : undefined) ?? view.at - 1)
+    const slot = view.at - first
+
+    where.listRoom = listRoom
+
+    if (isFocused) {
+      where.first = first
+
+      // The pane given the keys again, or the list changed under the ring,
+      // as a turn's end reads the files again: the ring goes back to the
+      // highlight once this is drawn.
+      if (isRegained || (where.ring !== undefined && where.ring !== slot)) {
+        void refocused($, where, slot, REFOCUS_MS)
+      }
+    }
+
+    const picked = rows[stops[view.at] ?? -1]
+    const code = showsCode && picked !== undefined ? await codeFor($, where, picked) : undefined
     const belowRoom = isStacked ? Math.max(room - listRoom - 1, 1) : room
     // A line saying where the diff came from takes a row.
-    const diffRoom = diff.note === undefined ? belowRoom : Math.max(belowRoom - 1, 1)
-    const diffTop = Math.min(where.diffTop, Math.max(diff.lines.length - diffRoom, 0))
+    const codeRoom = code?.note === undefined ? belowRoom : Math.max(belowRoom - 1, 1)
+    const codeTop = Math.min(where.codeTop, Math.max((code?.lines.length ?? 0) - codeRoom, 0))
+    const step = Math.max(Math.floor(codeRoom / 2), 1)
 
-    where.diffTop = diffTop
+    where.codeTop = codeTop
 
-    // The list is drawn from just above the picked file, so it and what it
-    // holds stay in view as n and p move.
-    const at = rows.findIndex(row => row.type === 'file' && row.key === picked)
-    const top = Math.max(0, Math.min(at - 1, rows.length - listRoom))
-    const inView = rows.slice(top, top + listRoom)
-    const step = Math.max(Math.floor(diffRoom / 2), 1)
+    // The list from its first row shown; each row the highlight stops on
+    // has a slot.
+    const top = stops[first] ?? 0
+    const slots = new Map(stops.map((at, place) => [at, place - first]))
     const listColumn = (
-      <Box flexDirection="column" width={showsDiff && !isStacked ? '45%' : '100%'} flexShrink={0}>
-        {inView.map(row => {
+      <Box flexDirection="column" width={showsCode && !isStacked ? '45%' : '100%'} flexShrink={0}>
+        {rows.slice(top, top + listRoom).map((row, i) => {
+          if (row.type === 'why') {
+            return (
+              <Box key={row.key}>
+                <Text color={c.quiet} wrap="truncate-end">
+                  {'    '}
+                  {row.text}
+                </Text>
+              </Box>
+            )
+          }
+
+          const isPicked = isFocused && top + i === stops[view.at]
+          // The highlighted row: a yellow ▌ on a faint tint, the pointer and
+          // tint fzf gives its current row. Each Text carries the tint too:
+          // a Box's tint fills only the cells nothing is drawn in.
+          const tint = isPicked ? c.picked : undefined
+          // Its first two cells: a mark, then a Button on the pane's focus
+          // ring, keyed by its slot, which Enter presses. Claude Code inverts
+          // the Button where the ring is; as the highlight moves, the ring
+          // lands on a row a moment before it is drawn picked. So the Button
+          // is one blank cell coloured the tint, which inverts to at most a
+          // faint cell, never a white block; and the mark, beside it, is
+          // never inverted. Picked, the cell is the tint on the tint.
+          const pointer = (mark: string, colour: string | undefined) => (
+            <Box flexDirection="row" flexShrink={0}>
+              <Text color={isPicked ? c.changed : colour} backgroundColor={tint}>
+                {isPicked ? '▌' : mark}
+              </Text>
+              <Button
+                key={slotKey(slots.get(top + i) ?? 0)}
+                plain
+                autoFocus={isPicked ? true : undefined}
+                onPress={() => rowPressed($, where, row.key).catch(error => logged($, 'showing the code', error))}
+              >
+                <Text color={c.picked} backgroundColor={tint}>
+                  {' '}
+                </Text>
+              </Button>
+            </Box>
+          )
+
           if (row.type === 'file') {
             const isPlanned = row.file === undefined
-            const isPicked = isFocused && row.key === picked
             const changes =
               row.isOpen || row.count === 0
                 ? ''
@@ -2326,22 +2842,10 @@ export const register: Register = (on, options) => {
             const right = isPlanned
               ? ` ${row.count} planned`
               : `${changes} +${row.file?.added ?? 0} −${row.file?.removed ?? 0}`
-            // The file the keys are on: the pointer and tint fzf gives its
-            // current row. The Text carries the tint too: a Box's tint fills
-            // only the cells nothing is drawn in.
-            const tint = isPicked ? c.picked : undefined
 
             return (
               <Box key={row.key} flexDirection="row" backgroundColor={tint}>
-                <Box flexShrink={0}>
-                  {isPicked ? (
-                    <Text color={c.changed} backgroundColor={tint}>
-                      {'▶ '}
-                    </Text>
-                  ) : (
-                    <Text color={c.quiet}>{row.isOpen ? '▾ ' : '▸ '}</Text>
-                  )}
-                </Box>
+                <Box flexShrink={0}>{pointer(row.isOpen ? '▾' : '▸', c.quiet)}</Box>
                 <Box flexGrow={1} flexShrink={1}>
                   <Text
                     bold={!isPlanned}
@@ -2377,30 +2881,24 @@ export const register: Register = (on, options) => {
             )
           }
 
-          if (row.type === 'why') {
-            return (
-              <Box key={row.key}>
-                <Text color={c.quiet} wrap="truncate-end">
-                  {'    '}
-                  {row.text}
-                </Text>
-              </Box>
-            )
-          }
-
           if (row.type === 'planned') {
             return (
-              <Box key={row.key} flexDirection="row">
+              <Box key={row.key} flexDirection="row" backgroundColor={tint}>
                 <Box flexShrink={0}>
-                  <Text color={c.quiet}>{'  · '}</Text>
+                  {pointer(' ', c.quiet)}
+                  <Text color={c.quiet} backgroundColor={tint}>
+                    {'· '}
+                  </Text>
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <Text color={c.quiet} wrap="truncate-end">
+                  <Text color={c.quiet} bold={isPicked} backgroundColor={tint} wrap="truncate-end">
                     {row.item.name}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
-                  <Text color={c.quiet}> planned</Text>
+                  <Text color={c.quiet} backgroundColor={tint}>
+                    {' '}planned
+                  </Text>
                 </Box>
               </Box>
             )
@@ -2409,21 +2907,29 @@ export const register: Register = (on, options) => {
           const { item } = row
 
           return (
-            <Box key={row.key} flexDirection="row">
+            <Box key={row.key} flexDirection="row" backgroundColor={tint}>
               <Box flexShrink={0}>
-                <Text color={c[item.kind]}>
-                  {'  '}
+                {pointer(' ', undefined)}
+                <Text color={c[item.kind]} backgroundColor={tint}>
                   {MARK[item.kind]}{' '}
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <Text wrap="truncate-end" color={item.kind === 'removed' ? c.quiet : undefined}>
+                <Text
+                  wrap="truncate-end"
+                  bold={isPicked}
+                  color={item.kind === 'removed' ? c.quiet : undefined}
+                  backgroundColor={tint}
+                >
                   {item.name}
                 </Text>
               </Box>
               {item.line === undefined ? null : (
                 <Box flexShrink={0}>
-                  <Text color={c.quiet}> {item.line}</Text>
+                  <Text color={c.quiet} backgroundColor={tint}>
+                    {' '}
+                    {item.line}
+                  </Text>
                 </Box>
               )}
             </Box>
@@ -2432,81 +2938,90 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
-    const diffColumn = !showsDiff ? null : (
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingLeft={isStacked ? 0 : 1}>
-        {isStacked ? (
-          <Text color={c.quiet} wrap="truncate-end">
-            {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
-          </Text>
-        ) : null}
-        {diff.note === undefined ? null : (
-          <Text color={c.quiet} wrap="truncate-end">
-            {diff.note}
-          </Text>
-        )}
-        {diff.lines.length === 0 ? (
-          <Text color={c.quiet} wrap="wrap">
-            {!list.some(file => file.path === picked)
-              ? 'Planned: not written yet.'
-              : diff.source === 'none'
-                ? NO_RECORD
-                : 'No changes to this file.'}
-          </Text>
-        ) : (
-          diff.lines.slice(diffTop, diffTop + diffRoom).map((line, i) => (
-            <Text
-              key={`diff ${diffTop + i}`}
-              wrap="truncate-end"
-              color={
-                line.startsWith('+')
-                  ? c.added
-                  : line.startsWith('-')
-                    ? c.removed
-                    : line.startsWith('@@')
-                      ? c.quiet
-                      : undefined
-              }
-            >
-              {line === '' ? ' ' : line}
+    const codeColumn =
+      code === undefined ? null : (
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingLeft={isStacked ? 0 : 1}>
+          {isStacked ? (
+            <Text color={c.quiet} wrap="truncate-end">
+              {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
             </Text>
-          ))
-        )}
-      </Box>
-    )
+          ) : null}
+          {code.note === undefined ? null : (
+            <Text color={c.quiet} wrap="truncate-end">
+              {code.note}
+            </Text>
+          )}
+          {code.lines.length === 0 ? (
+            <Text color={c.quiet} wrap="wrap">
+              {code.empty}
+            </Text>
+          ) : (
+            code.lines.slice(codeTop, codeTop + codeRoom).map((line, i) => {
+              const shown = (
+                <Text color={line.colour === undefined ? undefined : c[line.colour]} wrap="truncate-end">
+                  {line.text === '' ? ' ' : line.text}
+                </Text>
+              )
+
+              // A method's lines: its line numbers, quiet, beside them.
+              return line.number === undefined ? (
+                <Box key={`code ${codeTop + i}`}>{shown}</Box>
+              ) : (
+                <Box key={`code ${codeTop + i}`} flexDirection="row">
+                  <Box flexShrink={0}>
+                    <Text color={c.quiet}>{line.number} </Text>
+                  </Box>
+                  <Box flexGrow={1} flexShrink={1}>
+                    {shown}
+                  </Box>
+                </Box>
+              )
+            })
+          )}
+        </Box>
+      )
 
     // The last row: the keys while the pane has them, each a Button pressed
     // by its letter; else how to give them to it. Claude Code draws no pane
-    // title above the prompt.
+    // title above the prompt. A Button's label wraps rather than cuts, so a
+    // narrow pane has the short words, to keep to one row.
+    const isShort = e.props.bodyColumns < KEYS_COLUMNS
+    // Few keys, as a file tree's: ↑ ↓ and ⏎ work too, unlisted.
     const keyRow = isFocused ? (
       <Box flexDirection="row">
-        <Button key="next" hotkey="n" plain onPress={() => browsed($, where, keys, picked, 1)}>
-          next
+        <Button key="down" hotkey="j" plain onPress={() => stepped($, where, 1)}>
+          {isShort ? '↓' : 'down'}
         </Button>
         <Text> </Text>
-        <Button key="previous" hotkey="p" plain onPress={() => browsed($, where, keys, picked, -1)}>
-          previous
+        <Button key="up" hotkey="k" plain onPress={() => stepped($, where, -1)}>
+          {isShort ? '↑' : 'up'}
         </Button>
         <Text> </Text>
-        <Button key="diff" hotkey="d" plain onPress={() => diffToggled($, where, picked)}>
-          {where.isDiffShown ? 'hide diff' : 'diff'}
+        <Button key="close" hotkey="h" plain onPress={() => folded($, where, false)}>
+          {isShort ? '▸' : 'close'}
         </Button>
-        {where.isDiffShown ? <Text> </Text> : null}
-        {where.isDiffShown ? (
-          <Button key="down" hotkey="j" plain onPress={() => diffScrolled($, where, step)}>
-            down
+        <Text> </Text>
+        <Button key="open" hotkey="l" plain onPress={() => folded($, where, true)}>
+          {isShort ? '▾' : 'open'}
+        </Button>
+        <Text>  </Text>
+        {showsCode ? (
+          <Button key="scroll down" hotkey="d" plain onPress={() => codeScrolled($, where, step)}>
+            {isShort ? '⇣' : 'code down'}
           </Button>
         ) : null}
-        {where.isDiffShown ? <Text> </Text> : null}
-        {where.isDiffShown ? (
-          <Button key="up" hotkey="k" plain onPress={() => diffScrolled($, where, -step)}>
-            up
+        {showsCode ? <Text> </Text> : null}
+        {showsCode ? (
+          <Button key="scroll up" hotkey="u" plain onPress={() => codeScrolled($, where, -step)}>
+            {isShort ? '⇡' : 'code up'}
           </Button>
         ) : null}
-        <Text color={c.quiet}>  Esc: back</Text>
+        {showsCode ? <Text>  </Text> : null}
+        <Text color={c.quiet}>{isShort ? 'Esc' : 'Esc: back'}</Text>
       </Box>
     ) : (
       <Text color={c.quiet} wrap="truncate-end">
-        /code-map or ctrl+x tab: browse with n p d · /code-map popup · /walkthrough · /code-map hide
+        {where.focusKey} or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
       </Text>
     )
 
@@ -2514,7 +3029,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Box flexDirection={isStacked ? 'column' : 'row'}>
           {listColumn}
-          {diffColumn}
+          {codeColumn}
         </Box>
         {keyRow}
       </Box>
