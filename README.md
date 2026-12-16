@@ -1,5 +1,5 @@
 <p align="center">
-  <img width="320" alt="cc-code-map: Claude Code change navigator" src="docs/cc-code-map.jpeg" />
+  <img width="320" alt="cc-code-map: Claude Code change navigator" src="docs/cc-code-map.png" />
 </p>
 
 <p align="center">
