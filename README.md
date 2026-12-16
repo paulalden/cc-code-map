@@ -1,5 +1,10 @@
 # cc-code-map
 
+
+<img width="1692" height="430" alt="image" src="https://github.com/user-attachments/assets/b003c0d3-af21-488b-9c3e-579621b75789" />
+<img width="2088" height="696" alt="image" src="https://github.com/user-attachments/assets/f912ae08-3624-42e9-9e35-8380542e6e88" />
+
+
 A Claude Code mod: a pane listing the files Claude changes in a session,
 and under each file the classes, modules, methods and functions each change
 touched. Follow what is being written, and where it sits, as Claude works,
