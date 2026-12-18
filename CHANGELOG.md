@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.6.0 (2026-12-18)
+
+- **/walkthrough explains in the pane:** Claude's notes on each step,
+  what it does, why it changed, what to look at and what it connects to,
+  show above its code in the pane, and the chat stays quiet. At *Try it*,
+  the pane says what to run and what you should see. While walking, the
+  pane is 20 rows, the notes kept to leave at least 4 for the code.
+- **One piece of work, at most 8 steps:** `/walkthrough` walks the
+  repository changed last, or the one you name after it, and names the
+  others. A route over 9 steps, *Try it* among them, is refused.
+- **Notes that would show wrong are refused:** over 120 characters, or
+  with lines that miss the step's code, Claude is told why and calls
+  again. So are lines that miss on any call, and a step whose method is
+  gone since the route was given, the walk staying as it was.
+- **A toast at the first step:** with the pane not given the keys, it
+  says which keys do, then n for each next step.
+- **Another step on request:** ask for one, as back or step 3.
+- **Claude reads the code first:** its diffs have the room before tests'
+  and docs', files left out for room are named, and a cut diff or a
+  step's code past 80 lines says what was left out.
+- **Answered after a reload:** a walkthrough call that comes before the
+  reloaded mod registers its tool again registers it, rather than going
+  unanswered.
+- **A walk of other work is not carried on:** `/walkthrough` resumes a
+  walk only when each of its steps is in the work being walked, and it is
+  no longer than 9 steps; else Claude gives a new route.
+
+- **Keys in the quiet colour, not dim:** the last row's words take the
+  `quiet` colour. A theme that sets `inactive` dark, to fade the pane's
+  ✕, draws dim text as faint, and the keys stay readable.
+- **A damaged saved map is left out, not trusted:** started again, a
+  `map.json` cut short, or a file or plan in it not as the mod wrote it,
+  is skipped and said in the debug log; the rest comes back. Before, a
+  `map.json` holding `null` threw in the session's start.
+- **A session started again after 30 days keeps its copies:** the tidy-up
+  passes over the session's own folder, so its diffs still have the files
+  as they were before it.
+- **The code in modules:** `register.tsx` wires the hooks and holds the
+  state; the outline, changes, plans, diffs, saved map, walkthrough, and
+  the pane's layout and drawing are modules beside it, the pure ones
+  tested on their own.
+- **`/code-map help`:** the commands, and the keys in the pane, with your
+  key named. An argument it doesn't know points there.
+- **An empty pane says what it is for:** each file Claude changes shows
+  there, with its classes and methods, and `/code-map help` says more.
+- **Your key, read again after each turn:** a key bound in
+  `keybindings.json` after the session started is named in the hints.
+- **The small model, bounded:** its calls for each change's line run 3 at
+  once, the rest waiting, and each gives up after a minute.
+- **Sturdier:** `/code-map` and the walkthrough tool are registered even
+  if the map fails to come back; the pane says so if it can't be drawn,
+  rather than breaking; `map.json` is written before the popup's files;
+  a diff too long for one run shows its start and says so.
+- **Every hook logs its own failure:** each of the map's hooks has a
+  catch that sends what went wrong to the debug log, and the event goes
+  on as if the map were not there. `/code-map` says the debug log has
+  why, and the pane's keys log their failures too.
+- **A file made binary says so:** after Bash writes a binary file over
+  one on the map, its code view says diff has no lines to show, rather
+  than that nothing changed.
+
 ## 0.5.0 (2026-12-16)
 
 - **/walkthrough drives the pane:** Claude goes one step at a time, in the

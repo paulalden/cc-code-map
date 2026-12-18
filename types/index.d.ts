@@ -56,12 +56,14 @@ export type WalkStep = {
 
 // A walkthrough under way: its route, in the order the code runs; the
 // step shown, by its place, -1 for none; the lines pointed at in it, as
-// numbered in the file now; and the steps shown so far.
+// numbered in the file now; the steps shown so far; and Claude's notes on
+// the step shown, which the pane draws above its code.
 export type Walk = {
   steps: WalkStep[]
   at: number
   lines: [number, number][]
   walked: number[]
+  notes?: string[]
 }
 
 declare module 'claude-code' {
@@ -80,6 +82,7 @@ declare module 'claude-code' {
       steps?: { path?: string; name?: string; title: string }[]
       step?: number
       lines?: [number, number][]
+      notes?: string[]
       end?: boolean
     }
   }

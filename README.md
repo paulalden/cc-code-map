@@ -67,14 +67,14 @@ Add these two blocks to the `bindings` list in `~/.claude/keybindings.json`. Cre
 - **The first block:** <kbd>ctrl</kbd>+<kbd>g</kbd> at the prompt steps into the pane.
 - **The second block:** <kbd>ctrl</kbd>+<kbd>g</kbd> in the pane steps back out.
 - **The editor key moves:** <kbd>ctrl</kbd>+<kbd>g</kbd> opened your external editor. <kbd>ctrl</kbd>+<kbd>x</kbd> <kbd>ctrl</kbd>+<kbd>e</kbd> still does.
-- **The pane's hint row** shows your key once it's bound.
+- **The pane's hint row** shows your key once it's bound. The map reads the file when the session starts and again after each of Claude's turns.
 
 Skip this and the key is <kbd>ctrl</kbd>+<kbd>x</kbd>, then <kbd>Tab</kbd>, Claude Code's own.
 
 ## Getting started
 
 1. **Ask Claude to change some code.** The pane opens above the prompt at the first edit, or when you approve a plan.
-2. **Press <kbd>ctrl</kbd>+<kbd>g</kbd>**, or type `/code-map`, to step into the pane.
+2. **Press <kbd>ctrl</kbd>+<kbd>g</kbd>**, or type `/code-map`, to step into the pane. Without the key setup, the key is <kbd>ctrl</kbd>+<kbd>x</kbd> then <kbd>Tab</kbd>.
 3. **Move with <kbd>j</kbd> and <kbd>k</kbd>.**
 4. **Press <kbd>l</kbd> to go in.** Once to open a file, again to step onto a method, and once more to see its code.
 5. **Press <kbd>ctrl</kbd>+<kbd>g</kbd> or <kbd>Esc</kbd>** to go back to typing.
@@ -88,10 +88,11 @@ Skip this and the key is <kbd>ctrl</kbd>+<kbd>x</kbd>, then <kbd>Tab</kbd>, Clau
 | --- | --- |
 | `/code-map` | Step into the pane to browse it. |
 | `/walkthrough` | A guided tour of the session's changes. It completes to `/cc-code-map:walkthrough`. |
-| `/code-map popup` | Open the searchable popup under tmux, or print the map as text. |
+| `/code-map popup` | Open the searchable popup under tmux. Outside tmux, it prints the map as text in the chat, for you alone. |
 | `/code-map hide` | Hide the pane. It stays hidden until you show it. |
 | `/code-map show` | Show the pane again. |
 | `/code-map pane` | Switch between hidden and shown. |
+| `/code-map help` | List these commands and the pane's keys. |
 
 In fullscreen mode, you can also click the pane's ✕ to hide it.
 
@@ -151,7 +152,7 @@ In a wide terminal the code sits beside the list. In a narrow one, it sits below
 
 ## /walkthrough
 
-Type `/walkthrough` and Claude walks you through the session's changes, one step at a time, in the order the code runs. The pane follows along.
+Type `/walkthrough` and Claude walks you through one piece of the session's work, a step at a time, in the order the code runs. You read each step in the pane: its code, and Claude's notes on it.
 
 In a narrow terminal, a step looks like this:
 
@@ -162,6 +163,11 @@ In a narrow terminal, a step looks like this:
 ▸ lib/report.rb                    +17 −0
 ────────────────────────────────────────
 2 of 4 · Where the tax is worked out
+Does: adds VAT at 20% to the subtotal.
+Why: invoices showed prices without tax.
+Look at: 15, the rate applied.
+Connects: called by Order#total.
+────────────────────────────────────────
    14 +  def tax(rate = 0.2)
    15 +    subtotal * rate
    16 +  end
@@ -169,21 +175,28 @@ In a narrow terminal, a step looks like this:
 n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
 ```
 
+- **One piece of work:** the repository changed last, or the one you name, as `/walkthrough fix-tax`. Claude names the others in one line.
+- **At most 8 steps, then *Try it*:** the classes and methods that matter, in the order the code runs.
 - **Each step:** the pane highlights the method, shows its code and tints the lines that matter.
-- **Four short lines from Claude:** what it does, why it changed, what to look at, and what it connects to. Then Claude waits.
-- **Next step:** press <kbd>n</kbd> in the pane, or type `next`.
+- **Claude's notes, in the pane:** above the code, what it does, why it changed, what to look at, and what it connects to.
+- **A quiet chat:** Claude says nothing there and waits.
+- **Next step:** press <kbd>n</kbd> in the pane, or type `next`. At the first step, a toast says which keys give the pane the keys.
+- **Another step:** ask for it, as `back` or `step 3`.
 - **Questions:** press <kbd>Esc</kbd> and ask. Then press <kbd>ctrl</kbd>+<kbd>g</kbd> and <kbd>n</kbd> to carry on.
 - **Progress:** a ✓ marks each step you've seen, and a number each one still to come.
-- **The last step, *Try it*:** how to try the change yourself.
+- **The last step, *Try it*:** in the pane, the command to run or the key to press, and what you should see.
 - **Stopping:** press <kbd>n</kbd> on the last step, type `/code-map hide`, or move on to other work.
-- **Coming back:** after `--continue`, the pane is back on your step, and `/walkthrough` carries on.
+- **Coming back:** after `--continue`, the pane is back on your step, and `/walkthrough` carries on when the walk is of the same work.
 
 <details>
 <summary><b>How it works</b></summary>
 
 - **The tour never asks for permission.** Claude moves the pane with the mod's own `walkthrough` tool, which does nothing else.
-- **Claude is given the map,** and what the last approved plan still has to write.
-- **Under tmux, it also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers.
+- **Claude is given the map of one repository,** and what the last approved plan still has to write there.
+- **Notes that would show wrong are refused:** one over 120 characters, or with lines that miss the step's code. Claude is told why and calls again.
+- **A step gone since the route was given is refused:** as a method added this session and then renamed. Claude gives the route again.
+- **A route over 9 steps is refused,** so a long session still gets a short walk.
+- **Under tmux, it also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers. The code's diffs come first, then tests' and docs'; files left out for room are named.
 
 </details>
 
@@ -347,7 +360,8 @@ The outline is a close guess, not a full parse:
 - **The last plan only:** the map shows the last plan you approved.
 - **How much:** the newest 200 files, and the first 100 classes and methods in each. A file over 20,000 lines shows its counts only.
 - **Where it's kept:** `~/.cache/cc-code-map/sessions/`, a folder per session. It holds the map, the popup's list, and a copy of each file from before the session first changed it.
-- **Cleaned up:** files untouched for 30 days are deleted.
+- **Cleaned up:** other sessions' files untouched for 30 days are deleted. A session's own are kept, so one started again later still has them.
+- **A saved map that is damaged** is left out, not trusted: what isn't as the mod wrote it is skipped, the debug log says so, and the rest comes back.
 - **Which session a popup shows:** the one you last typed to in that tmux pane. A background session asks tmux which pane you're typing in.
 - **The popup shows the map as it opened.** Press <kbd>ctrl</kbd>+<kbd>r</kbd> to read it again.
 - **Files changed before an update:** a session running when the mod updated has no copies of them, so it shows git's diff instead. A file git doesn't track has nothing to diff from, and the pane says so.
@@ -366,6 +380,9 @@ The outline is a close guess, not a full parse:
 | Type-check | `npx -p typescript tsc -p .` |
 
 - **Type-checking** needs Claude Code to have loaded the mod once, which writes its types to `.claude-plugin/types/`.
+- **Where the code lives:** `hooks/register.tsx` wires the hooks and holds the plugin state. Each part it uses is a module beside it: the outline, changes, plans, diffs, the saved map, the walkthrough, and the pane's layout and drawing.
+- **State stays in `register.tsx`:** Claude Code reads and writes an atom only in the file that makes it, so the code that changes the map's state is there.
+- **The pure modules** have tests of their own, in `tests/outline.test.ts`, `tests/units.test.ts` and `tests/modules.test.ts`.
 - **The popup's tests** use a stand-in fzf for its error paths, and your own fzf for its options.
 - **CI** runs both suites, the popup's against fzf 0.53: see `.github/workflows/test.yml`.
 
