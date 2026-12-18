@@ -1,6 +1,6 @@
 {
   "name": "cc-code-map",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "A pane listing the files Claude changes and the classes and methods each change touches: browse it as a file tree with j, k, h and l, each one's code beside it with what changed marked",
   "author": {
     "name": "Paul Alden"
@@ -11,7 +11,7 @@
     "explain": {
       "type": "boolean",
       "title": "One line per change",
-      "description": "For each changed method, a line on what the change did and why, written by Haiku, at the top of its code in the pane and after it in the popup: one small model call per change, and one for a plan with no Structure section, added to the session's cost. Off, the mod makes no model calls.",
+      "description": "For each changed file and method, a line on what the changes did and why, written by Haiku, at the top of its code in the pane and after it in the popup: one small model call per Edit or Write that changes a method, one per file whose diff changed as a turn ends, and one for a plan with no Structure section, added to the session's cost. Off, the mod makes no model calls.",
       "default": true
     },
     "added": {

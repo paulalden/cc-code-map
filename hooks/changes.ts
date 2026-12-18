@@ -261,3 +261,13 @@ export const hunks = (result: Written): string => {
 
   return out.join('\n')
 }
+
+// A short fingerprint of a text, as a file's diff: the same text, the same
+// fingerprint. Not for security: to tell whether a diff has changed.
+export const fingerprint = (text: string): string => {
+  let hash = 5381
+
+  for (let i = 0; i < text.length; i += 1) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0
+
+  return `${hash.toString(36)}.${text.length.toString(36)}`
+}

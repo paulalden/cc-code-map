@@ -3,10 +3,17 @@
 
 import { MAX_PLAN } from './limits'
 
-const WHY_ASK = `Claude has just changed a file in a code project. For each name listed below, write one plain line, at most 12 words, on what this change does to it and why, as far as the person's request shows. With no names listed, write one line for the change as a whole, under the key "*".
+const WHY_ASK = `Claude has just changed a file in a code project. For each name listed below, write one plain line, at most 12 words, on what this change does to it and why, as far as the person's request shows. Start each line with a lowercase verb.
 
 Reply with JSON alone, no prose, shaped like:
 {"Order#tax": "adds 20% VAT so order totals include tax"}`
+
+// The file's own line, as a turn ends: from everything the session has
+// done to it, so each file's line says the same kind of thing.
+const WHOLE_ASK = `Below is everything this session has changed in a file of a code project, as one diff. Write one plain line, at most 12 words, on what these changes do to the file and why, as far as the person's request shows, under the key "*". Then, for each name listed below, one line on what the changes do to it. Start each line with a lowercase verb.
+
+Reply with JSON alone, no prose, shaped like:
+{"*": "adds VAT to order totals", "Order#tax": "adds 20% VAT so order totals include tax"}`
 
 export type Explaining = {
   path: string
@@ -20,6 +27,9 @@ export type Explaining = {
   // after a newer change's is dropped.
   seq: number
   latest: ReadonlyMap<string, number>
+  // For the file's own line: the fingerprint of the whole diff given as
+  // the change. Absent for one Edit's or Write's lines on its names.
+  noted?: string
 }
 
 const PLAN_ASK = `Below is a plan for changing code. List each source code file it will change, and in each file the classes, modules, methods and functions it will add, change or remove.
@@ -45,7 +55,7 @@ export type Reading = {
 
 // The ask for a change's lines: what you asked, the file, the names it
 // touched, and the change.
-export const whyAsked = (ask: Explaining): string => `${WHY_ASK}
+export const whyAsked = (ask: Explaining): string => `${ask.noted === undefined ? WHY_ASK : WHOLE_ASK}
 
 What the person asked, their latest message last:
 ${ask.asked === '' ? '(not known)' : ask.asked}

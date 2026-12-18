@@ -83,6 +83,9 @@ export type Where = {
   colours: Colours
   // The walkthrough tool's name, as registered.
   walkTool?: string
+  // Said once a session: the pane opened but not drawn, the terminal too
+  // narrow for Claude Code to place it unasked.
+  isNarrowTold: boolean
   browse: Browse
   built: Built
 }

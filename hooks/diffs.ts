@@ -9,6 +9,7 @@ import { beforeName, diffName } from './cache'
 import type { Written } from './changes'
 import { shown } from './paths'
 import type { Row } from './rows'
+import { RUN_MS } from './limits'
 import { queued } from './state'
 import type { CodeView, DiffView, Where, Whole } from './state'
 
@@ -118,7 +119,7 @@ async function builtDiff($: EngineInterface, where: Where, path: string): Promis
 
   if (before !== undefined && (await $.fs.exists(before).catch(() => false))) {
     const now = (await $.fs.exists(path).catch(() => false)) ? path : '/dev/null'
-    const ran = await $.process.run(['diff', '-u', before, now]).catch(() => undefined)
+    const ran = await $.process.run(['diff', '-u', before, now], { timeoutMs: RUN_MS }).catch(() => undefined)
 
     // 0: the same; 1: they differ; 2: trouble. Longer than a run keeps,
     // the diff is cut: its last line, maybe part of one, goes, and it says so.
@@ -179,16 +180,30 @@ async function gitDiffOf(
   which: 'uncommitted' | 'commit',
 ): Promise<DiffView> {
   const folder = path.slice(0, path.lastIndexOf('/'))
+  let isCut = false
+  // Cut short, its last line may be part of one: left out, as diff's is,
+  // and the note says so.
   const git = (argv: string[]) =>
     $.process
-      .run(['git', '-C', folder, ...argv])
-      .then(ran => (ran.exitCode === 0 ? ran.stdout : ''), () => '')
+      .run(['git', '-C', folder, ...argv], { timeoutMs: RUN_MS })
+      .then(
+        ran => {
+          if (ran.exitCode !== 0) return ''
+          if (!ran.isStdoutTruncated) return ran.stdout
+
+          isCut = true
+
+          return ran.stdout.slice(0, Math.max(0, ran.stdout.lastIndexOf('\n')))
+        },
+        () => '',
+      )
+  const cut = (note: string) => (isCut ? `${note} ${TRUNCATED}` : note)
 
   if (which === 'uncommitted') {
     const lines = hunksOf(await git(['diff', 'HEAD', '--', path]))
 
     return lines.length > 0
-      ? { lines, note: "Git's changes not yet committed:", source: 'uncommitted' }
+      ? { lines, note: cut("Git's changes not yet committed:"), source: 'uncommitted' }
       : { lines: [], source: 'none' }
   }
 
@@ -196,7 +211,7 @@ async function gitDiffOf(
   const lines = hunksOf(last)
 
   return lines.length > 0
-    ? { lines, note: `No changes now. Its last commit, ${last.split('\n')[0]}:`, source: 'commit' }
+    ? { lines, note: cut(`No changes now. Its last commit, ${last.split('\n')[0]}:`), source: 'commit' }
     : { lines: [], source: 'none' }
 }
 
@@ -226,6 +241,7 @@ async function builtWhole($: EngineInterface, where: Where, path: string): Promi
       isKept
         ? ['diff', '-U1000000', before, now]
         : ['git', '-C', path.slice(0, path.lastIndexOf('/')), 'diff', '-U1000000', 'HEAD', '--', path],
+      { timeoutMs: RUN_MS },
     )
     .catch(() => undefined)
 
@@ -387,7 +403,7 @@ export async function diffsFor($: EngineInterface, where: Where, list: readonly 
 export async function headOf($: EngineInterface, path: string): Promise<string | undefined> {
   const at = path.lastIndexOf('/')
   const ran = await $.process
-    .run(['git', '-C', path.slice(0, at), 'show', `HEAD:./${path.slice(at + 1)}`])
+    .run(['git', '-C', path.slice(0, at), 'show', `HEAD:./${path.slice(at + 1)}`], { timeoutMs: RUN_MS })
     .catch(() => undefined)
 
   return ran !== undefined && ran.exitCode === 0 && !ran.isStdoutTruncated ? ran.stdout : undefined

@@ -24,8 +24,12 @@ export type MapFile = {
   added: number
   removed: number
   items: MapItem[]
-  // The last change's one line, for a file with no items to put it on.
+  // What the session has done to the file and why, in one line: read from
+  // its whole diff as a turn ends, so every file's says the same kind of
+  // thing, changed by Edit, Write or Bash. And the diff it was read from,
+  // as a fingerprint: the line is asked for again once the diff differs.
   why?: string
+  noted?: string
 }
 
 // What an approved plan said it would write.
@@ -64,6 +68,9 @@ export type WalkStep = {
 // numbered in the file now; the steps shown so far; and Claude's notes on
 // the step shown, which the pane draws above its code.
 export type Walk = {
+  // What the work is for: what was asked, and what it does now. Drawn
+  // above every step, so each step reads as part of it.
+  goal?: string
   steps: WalkStep[]
   at: number
   lines: [number, number][]
@@ -84,6 +91,7 @@ declare module 'claude-code' {
   // The tool /walkthrough has Claude move the pane with.
   interface McpToolInputs {
     'mcp__cc-code-map__walkthrough': {
+      goal?: string
       steps?: { path?: string; name?: string; title: string; lines?: [number, number][]; notes?: string[] }[]
       step?: number
       lines?: [number, number][]

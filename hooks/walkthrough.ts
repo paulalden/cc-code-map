@@ -1,12 +1,14 @@
 // /walkthrough's tool: its spec, and the checks a call's route and lines
-// go through before the pane moves. Pure: no engine, no state.
+// go through before the pane moves; and its answers, the step's code
+// written out for Claude. Pure: no engine, no state.
 
 import type { ToolSpec } from 'claude-code'
 
 import type { MapFile, PlanFile, Walk, WalkStep } from '../types'
 import { sameName, samePath, shown } from './paths'
 import { oneLine } from './plan'
-import type { Where } from './state'
+import { numbered } from './diffs'
+import type { CodeView, Where } from './state'
 
 // The tool /walkthrough has Claude move the pane with, as Claude calls it:
 // by a prefix, or by the name alone. The hook answers only the name the
@@ -26,6 +28,8 @@ const MAX_WALK_TITLE = 60
 export const MAX_WALK_CODE = 80
 const MAX_WALK_NOTES = 5
 const MAX_WALK_NOTE = 120
+// The goal, drawn above every step: two or three rows, wrapped.
+const MAX_WALK_GOAL = 240
 
 // The code starts this many lines above the first line pointed at.
 export const WALK_LEAD = 1
@@ -43,6 +47,11 @@ export const WALK_SPEC: ToolSpec = {
   inputSchema: {
     type: 'object',
     properties: {
+      goal: {
+        type: 'string',
+        description:
+          'Given with the route: one or two sentences, under 240 characters, on what the person asked for and what the work does for them now, as they would see it. The pane shows it above every step.',
+      },
       steps: {
         type: 'array',
         description:
@@ -55,7 +64,11 @@ export const WALK_SPEC: ToolSpec = {
               type: 'string',
               description: 'A class or method in it, as the code map lists it; left out for the whole file.',
             },
-            title: { type: 'string', description: 'A few words on what the step is.' },
+            title: {
+              type: 'string',
+              description:
+                'A short sentence, under 60 characters, on what happens at this step, as "A turn ends: every file is read again". Not a name or a label.',
+            },
             lines: {
               type: 'array',
               description: 'The lines that matter in it, as numbered in the file now: ranges, as [[12, 15], [20, 20]].',
@@ -64,7 +77,7 @@ export const WALK_SPEC: ToolSpec = {
             notes: {
               type: 'array',
               description:
-                'What the pane shows above its code, a line each, under 120 characters: "What it does: …", "Why it changed: …", "Look at: …", "How it fits: …". At Try it: "Run: …", "See: …". Plain words; no code.',
+                'What the pane shows above its code, a line each, under 120 characters, for someone who did not write it: "What it does: " what happens here, in the words of what the person sees; "Why it changed: " the problem it solves, what was wrong or missing before; "Look at: " what to see in the lines; "How it fits: " what runs it, and what it runs next. At Try it: "Run: …", "See: …". Plain words; no code; any name the code makes up explained the first time.',
               items: { type: 'string' },
               maxItems: 5,
             },
@@ -81,7 +94,7 @@ export const WALK_SPEC: ToolSpec = {
       notes: {
         type: 'array',
         description:
-          'What the pane shows above the step\'s code, a line each, under 120 characters: "What it does: …", "Why it changed: …", "Look at: …", "How it fits: …". At Try it: "Run: …", "See: …". Plain words; no code.',
+          'What the pane shows above its code, a line each, under 120 characters, for someone who did not write it: "What it does: " what happens here, in the words of what the person sees; "Why it changed: " the problem it solves, what was wrong or missing before; "Look at: " what to see in the lines; "How it fits: " what runs it, and what it runs next. At Try it: "Run: …", "See: …". Plain words; no code; any name the code makes up explained the first time.',
         items: { type: 'string' },
         maxItems: 5,
       },
@@ -95,7 +108,7 @@ export const WALK_SPEC: ToolSpec = {
 // What the tool's answer tells Claude to do next. Its notes, not given:
 // call again with them. Given: nothing in the chat, the pane says it all.
 export const WALK_NOTES =
-  'Now call this tool again with this `step` and its `notes`, for the pane to show above the code: four lines, each under 120 characters. "What it does: " what it does now. "Why it changed: " why it changed. "Look at: " the lines that matter, and what to see in them. "How it fits: " what calls it, and what it calls. Plain words; don\'t quote the code. If the lines you pointed at are wrong, give the right `lines` with them. Say nothing in the chat.'
+  'Now call this tool again with this `step` and its `notes`, for the pane to show above the code: four lines, each under 120 characters, for someone who did not write the code. "What it does: " what happens here, in the words of what the person sees. "Why it changed: " the problem it solves: what was wrong or missing before. "Look at: " the lines that matter, and what to see in them. "How it fits: " what runs it, and what it runs next. Plain words; don\'t quote the code; explain any name the code makes up. If the lines you pointed at are wrong, give the right `lines` with them. Say nothing in the chat.'
 
 export const WALK_SHOWN =
   'Say nothing in the chat: the pane shows it. Stop and wait: I say next, or press n in the pane, for the next step, or ask for another, as back or step 3. If I ask a question, answer it briefly in the chat, then wait again.'
@@ -117,7 +130,7 @@ export const walkContext = (w: Walk, where: Where): string => {
   return `The code map pane is on step ${w.at + 1} of ${w.steps.length} of the walkthrough: ${stepLabel(step, where)}, "${step.title}".${w.lines.length === 0 ? '' : ` Its lines: ${w.lines.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(', ')}.`}`
 }
 
-export type WalkInput = { steps?: unknown; step?: unknown; lines?: unknown; notes?: unknown; end?: unknown }
+export type WalkInput = { goal?: unknown; steps?: unknown; step?: unknown; lines?: unknown; notes?: unknown; end?: unknown }
 
 export type WalkAnswer = { result: string } | { deny: string }
 
@@ -238,6 +251,21 @@ export function rangesOf(input: unknown): [number, number][] | string {
 
 // Claude's notes on a step, a line each, for the pane; none given, none.
 // Else why not: a note too long is refused, not cut, so none is half said.
+// The walk's goal, as one line of plain text; none, if not given.
+export function goalOf(input: unknown): string | undefined | { problem: string } {
+  if (isNone(input)) return undefined
+  if (typeof input !== 'string') return { problem: '`goal` is text: what was asked for, and what the work does now.' }
+
+  // eslint-disable-next-line no-control-regex
+  const line = input.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+
+  if (line.length > MAX_WALK_GOAL) {
+    return { problem: `\`goal\` is ${line.length} characters: keep it under ${MAX_WALK_GOAL}, one or two sentences.` }
+  }
+
+  return line === '' ? undefined : line
+}
+
 export function notesOf(input: unknown): string[] | undefined | { problem: string } {
   if (isNone(input)) return undefined
 
@@ -359,6 +387,7 @@ export function walkTo(
         )
 
   return {
+    ...(w.goal === undefined ? {} : { goal: w.goal }),
     steps,
     at,
     lines: pointed,
@@ -381,3 +410,40 @@ export const isMissed = (w: Walk, code: { lines: readonly { line?: number }[] } 
 // No walkthrough under way: no steps, on none.
 export const NO_WALK: Walk = { steps: [], at: -1, lines: [], walked: [] }
 export const isWalkOn = (w: Walk): boolean => w.at >= 0 && w.at < w.steps.length
+
+// A step's code for Claude, numbered as in the file now, the lines it
+// pointed at marked ▌.
+export function codeText(code: CodeView | undefined, w: Walk): string {
+  const lines = (code?.lines ?? []).slice(0, MAX_WALK_CODE).map(line => {
+    const isRemoved = line.number === undefined && line.text.startsWith('-')
+    const number = line.number ?? (line.line === undefined || isRemoved ? '     ' : numbered(line.line))
+
+    return `${isPointedAt(w, line.line) ? '▌' : ' '}${number} ${line.text}`
+  })
+  const rest = (code?.lines.length ?? 0) - MAX_WALK_CODE
+  const more = rest > 0 ? `\n… and ${rest} more line${rest === 1 ? '' : 's'}, left out here: read the file for them.` : ''
+
+  return lines.length === 0 ? (code?.empty ?? 'It is not on the code map now.') : `\`\`\`\n${lines.join('\n')}${more}\n\`\`\``
+}
+
+// The tool's answer for the step shown: where it is, its code, the steps
+// still to walk, and what Claude does next: give its notes, or, given,
+// say nothing in the chat.
+export function walkAnswer(where: Where, w: Walk, code: CodeView | undefined): string {
+  const step = w.steps[w.at]!
+  const of = `Step ${w.at + 1} of ${w.steps.length}`
+  const ahead = w.steps.slice(w.at + 1).map((one, i) => `${w.at + 2 + i}. ${stepLabel(one, where)}`)
+  const still = ahead.length === 0 ? 'This is the last step.' : `Still to walk: ${ahead.join('; ')}.`
+  const hasNotes = (w.notes?.length ?? 0) > 0
+
+  if (step.path === undefined) {
+    return [`${of}: ${step.title}.${hasNotes ? ' The pane shows your notes.' : ''}`, still, hasNotes ? WALK_TRIED : WALK_TRY].join('\n\n')
+  }
+
+  // Lines that miss the code are refused before this.
+  const isMarked = (code?.lines ?? []).some(line => isPointedAt(w, line.line))
+  const marked = isMarked ? ', the lines you pointed at marked ▌' : ''
+  const shows = hasNotes ? 'The pane shows your notes above its code' : 'The pane shows its code'
+
+  return [`${of}: ${stepLabel(step, where)}, "${step.title}". ${shows}${marked}:`, codeText(code, w), still, hasNotes ? WALK_SHOWN : WALK_NOTES].join('\n\n')
+}

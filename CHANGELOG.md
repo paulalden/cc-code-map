@@ -1,10 +1,78 @@
 # Changelog
 
+## 0.7.1 (2026-12-18)
+
+- **Where you are in the list:** the keys' row ends with `file 3 of 12`,
+  or `3/12` when narrow; at the prompt it starts with the number of files.
+- **Every file's note says the same kind of thing:** what the session's
+  changes did to it, read from its whole diff as each turn ends, so files
+  changed by a shell command get one too. It is asked for again only once
+  the diff changes. A method changed by a shell command gets its note
+  then as well. Notes begin lowercase.
+- **A walk says what the work is for:** a line above every step, "The
+  work: …", on what you asked for and what it does for you now. Given as
+  the tool's new `goal`, and kept with the walk in `map.json`.
+- **Walks that explain:** each step's title is a short sentence on what
+  happens there; its notes say what happens, the problem it solves, what
+  to look at, and what runs it, for someone who didn't write the code, any
+  name the code makes up explained.
+- **No full stop at a note's end:** the notes are a list.
+- **A walk's notes each in their own colour again:** Nord's frost cyan,
+  purple, orange, blue and teal, in place of the shades of steel blue;
+  each label, as "What it does:", in bold grey.
+- **The goal line reads apart from the step:** "The work:" in bold grey,
+  the goal in white, and a blank row under it.
+- **More of a step's code shows:** a walk's pane asks for 40 rows, up to
+  what the screen spares, not 20, so d is pressed less.
+- **No space before the code's line numbers:** each is as wide as the
+  widest in the code shown, not 5.
+- **A scroll bar** down the list's right edge, when the list is longer
+  than the pane.
+- **q ends a walk:** in the pane, q ends the walkthrough and shows the map
+  again; the hint row names it.
+- **Troubleshooting in the README:** no pane, keys that don't reach it,
+  the debug log, and uninstalling. The Claude Code version it needs is
+  under Install.
+- **The popup names a binary file** as the pane does, not as "No changes
+  to this file.", and shows its keys in a header.
+- **A change mapped as a session starts again is kept:** the map learns
+  its files' repositories against the map as it is then.
+- **A cut-short git diff** loses only its last, partial line, and the
+  pane says the diff is cut.
+- **q in the help:** /code-map help, the walkthrough's toast and the
+  README name n, p and q.
+- **A damaged saved map is kept aside** as `map.json.damaged` before the
+  next save writes over it, and one that can't be read is logged.
+- **A colour setting that is not a colour** is named in a toast as the
+  session starts.
+- **diff, git and find stop after 10 seconds,** not the engine's 30, as
+  Claude's edit waits on the map's diff.
+- **The walkthrough's answers to Claude** moved out of register.tsx, to
+  hooks/walkthrough.ts, with the route's checks.
+- **A pane too narrow to show by itself says so,** once, in a toast that
+  names /code-map.
+- **A step asked of Claude whose prompt is refused** can be asked again
+  with n.
+- **/code-map takes its words in any case,** shows them as a hint after
+  its name, and its help names the arrows and Enter.
+- **Dead code gone:** the step marks the list drew before the list was
+  the route.
+- **No control characters reach the popup:** the small model's lines and
+  each row's fields lose them, as fzf would draw them.
+- **The docs match the keys:** a walk moves by n, p, the arrows and Enter;
+  the pane grows for a walk; Claude gets the diffs in or out of
+  tmux.
+- **Tests:** a subagent's turn ending leaves the map alone; a change
+  mapped mid-restart is kept; end: true; replace_all; the changes the map
+  kept, shown when git has none; an outline case for each language; a narrow terminal; a refused prompt;
+  each command's 10 second limit; a cut-short git diff; the mod's short waits
+  are answered, so a passing run hides no errors from them.
+
 ## 0.7.0 (2026-12-18)
 
 - **Instant steps:** Claude gives the whole route in one call, each step
   with its lines and notes, and the pane goes from step to step itself:
-  n and p, j and k, the arrows, and Enter on a row, with no call to
+  n and p, the arrows, and Enter on a row, with no call to
   Claude. A step with no notes is still asked of Claude when reached.
 - **The list is the route:** while walking, a row a step, in order, its
   title and the method or file it is, Try it last; the code takes 70% of

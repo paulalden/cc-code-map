@@ -2,9 +2,9 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Walk } from '../types'
 import { isClaudesOwn, labelOf, sameName, samePath, shown } from '../hooks/paths'
-import { oneLine, parsed, planned, structured } from '../hooks/plan'
+import { lowered, oneLine, parsed, planned, structured } from '../hooks/plan'
 import { isSavedFile, isSavedPlan, walkOf } from '../hooks/saved'
-import { codeLayout, framed, listLayout, wrappedRows } from '../hooks/pane'
+import { codeLayout, filePlace, framed, listLayout, scrollBar, wrappedRows } from '../hooks/pane'
 import type { PaneView, Room } from '../hooks/pane'
 import { limiter } from '../hooks/state'
 import { NO_WALK } from '../hooks/walkthrough'
@@ -110,6 +110,14 @@ test("a plan's Structure section is read to the next heading", async () => {
 
 test('a line is one line, cut to fit', async () => {
   expect(oneLine('  two\n  lines ')).toBe('two lines')
+  // Notes begin lowercase, but for a word in capitals or a name.
+  expect(lowered('Adds tax')).toBe('adds tax')
+  expect(lowered('adds tax')).toBe('adds tax')
+  expect(lowered('README rewritten')).toBe('README rewritten')
+  expect(lowered('Order#tax added')).toBe('Order#tax added')
+  expect(lowered('A new file')).toBe('a new file')
+  // An escape the popup would draw goes.
+  expect(oneLine('adds \u001b[31mred\u0007 tax')).toBe('adds [31mred tax')
   expect(oneLine('x'.repeat(500)).length).toBe(120)
   expect(oneLine('x'.repeat(500)).endsWith('…')).toBe(true)
 })
@@ -141,6 +149,9 @@ test('a saved walk is whole or none', async () => {
   expect(walkOf({ ...w, at: '1' })).toEqual(NO_WALK)
   expect(walkOf({ ...w, lines: [[1]] })).toEqual(NO_WALK)
   expect(walkOf({ ...w, walked: ['0'] })).toEqual(NO_WALK)
+  // Its goal is kept; a goal that is not text spoils it.
+  expect(walkOf({ ...w, goal: 'Totals add VAT.' })).toEqual({ ...w, goal: 'Totals add VAT.' })
+  expect(walkOf({ ...w, goal: 7 })).toEqual(NO_WALK)
 })
 
 // The pane's layout
@@ -205,6 +216,9 @@ test("a step's code starts a line above the first line it points at, and never p
   expect(seeking).toMatchObject({ top: 18, isSeeking: false, room: 14, step: 7 })
   // Scrolled past the end: back to the last room's worth.
   expect(codeLayout(code, list, WIDE, { w, isOnStep: true, top: 99, isSeeking: false }).top).toBe(26)
+  // A goal takes its rows, wrapped, from the code's.
+  expect(codeLayout(code, list, WIDE, { w, isOnStep: true, goal: 'Totals add VAT.', top: 0, isSeeking: false }).room).toBe(12)
+  expect(codeLayout(code, list, WIDE, { w, isOnStep: true, goal: 'word '.repeat(60), top: 0, isSeeking: false }).room).toBeLessThan(12)
   // A note, the step's line, and a one-line why with its rule take rows.
   expect(
     codeLayout({ ...code, note: 'from git' }, list, WIDE, {
@@ -310,4 +324,25 @@ test('a limiter runs at most so many at once, the rest in turn, and a failure fr
 
   expect(failed).toBe('no')
   expect(await Promise.all([job(6), job(7), job(8)])).toEqual([6, 7, 8])
+})
+
+test("the scroll bar's thumb is the share of the list in view, as far down as the list is scrolled", async () => {
+  // All in view: no bar.
+  expect(scrollBar(5, 5, 0)).toBeUndefined()
+  expect(scrollBar(20, 1, 0)).toBeUndefined()
+  // 20 rows, 5 in view: a one-row thumb, at the top, the foot, or between.
+  expect(scrollBar(20, 5, 0)).toEqual([true, false, false, false, false])
+  expect(scrollBar(20, 5, 15)).toEqual([false, false, false, false, true])
+  expect(scrollBar(20, 5, 8)?.indexOf(true)).toBe(2)
+  // 8 rows, 5 in view: a three-row thumb.
+  expect(scrollBar(8, 5, 3)).toEqual([false, false, true, true, true])
+})
+
+test('the place the highlight is at is its file among the files, from 1', async () => {
+  const file = (path: string) => ({ type: 'file' as const, key: path, path, label: path, isOpen: false, count: 0 })
+  const rows = [file('/a'), { type: 'item' as const, key: '/a x', path: '/a', item: { name: 'x', kind: 'added' as const } }, file('/b')]
+
+  expect(filePlace({ rows, stops: [0, 1, 2], at: 1 })).toEqual({ at: 1, of: 2 })
+  expect(filePlace({ rows, stops: [0, 1, 2], at: 2 })).toEqual({ at: 2, of: 2 })
+  expect(filePlace({ rows: [], stops: [], at: 0 })).toEqual({ at: 0, of: 0 })
 })

@@ -20,7 +20,7 @@
 #   --preview DIR KIND PATH LINE DIFF NAME WHY END
 #                                      the right side for a row
 #
-# The list's fields, by tab, come from popupList in hooks/register.tsx:
+# The list's fields, by tab, come from popupList in hooks/popup.ts:
 # 1 shown, 2 kind (file, item, removed, plan, planned), 3 path, 4 line,
 # 5 diff, 6 name, 7 why, 8 a method's last line. The two must change
 # together; tests/code-map-view.test.sh checks the script's side.
@@ -132,8 +132,17 @@ file_diff() {
   before=$(before_of "$dir" "$diff")
 
   if [[ -n $diff && -f $before ]]; then
-    changes=$(diff -u "$before" "$(now_of "$path")" | sed -n '/^@@/,$p')
-    if [[ -n $changes ]]; then coloured <<<"$changes"; else dim 'No changes to this file.'; fi
+    local whole
+    whole=$(diff -u "$before" "$(now_of "$path")")
+    changes=$(sed -n '/^@@/,$p' <<<"$whole")
+    if [[ -n $changes ]]; then
+      coloured <<<"$changes"
+    elif grep -q '^Binary files .* differ$' <<<"$whole"; then
+      # As the pane says it: diff has no lines for a binary file.
+      dim 'A binary file now: diff has no lines to show.'
+    else
+      dim 'No changes to this file.'
+    fi
     return
   fi
 
@@ -264,6 +273,7 @@ set_options() {
     --bind 'focus:change-preview-label()'
     --preview "$self --preview $d {2} {3} {4} {5} {6} {7} {8}"
     --preview-window 'right,60%'
+    --header 'enter: open  ctrl-o: edit  ctrl-d/u: scroll  ctrl-r: reload  esc: back'
   )
 }
 

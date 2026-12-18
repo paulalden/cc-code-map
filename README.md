@@ -24,7 +24,7 @@
 
 ## Install
 
-In Claude Code, run:
+Needs Claude Code 2.1.326 or later. In Claude Code, run:
 
 ```
 /plugin install cc-code-map --marketplace paulalden/cc-code-map
@@ -104,7 +104,7 @@ In fullscreen mode, you can also click the pane's ✕ to hide it.
 | `~` | Changed |
 | `-` | Removed |
 | `·` | Planned: in a plan you approved, not written yet |
-| `✎` | What the last change did, and why |
+| `✎` | What the session's changes did, and why |
 
 - **Green and red numbers:** lines added and removed in the file, over the whole session.
 - **Grey count on a closed file:** how many of its classes and methods changed.
@@ -135,7 +135,9 @@ What the code view shows:
 - **For a file:** everything this session changed in it, as one diff.
 - **For a method:** its code, numbered as the file is now. Added lines are green. Removed lines stay in place, in red.
 - **For a planned row:** that it isn't written yet.
-- **At the top:** the ✎ note on what the last change did and why.
+- **At the top:** the ✎ note on what the session's changes did to the file, and why.
+- **Every file gets one, the same kind:** as each turn ends, from the file's whole diff, however it was changed: Edit, Write or a shell command such as `sed`. It is written again only once the diff changes.
+- **A method's note** comes as soon as Claude's Edit or Write changes it; one changed by a shell command gets its note as the turn ends.
 
 In a wide terminal the code sits beside the list. In a narrow one, it sits below.
 
@@ -144,9 +146,11 @@ In a wide terminal the code sits beside the list. In a narrow one, it sits below
 
 - **Why h and l:** <kbd>←</kbd> and <kbd>→</kbd> belong to Claude Code, so the pane uses h and l, Vim's keys for left and right.
 - **Text at the prompt:** the pane can't take the keys while something is typed at the prompt. A toast tells you which key to press once it's clear.
+- **Where you are:** the keys' row ends with the file the highlight is in, as `file 3 of 12`. At the prompt it starts with how many files there are, as `12 files ·`.
+- **A scroll bar** shows down the list's right edge when the list is longer than the pane: its thumb is the part in view.
 - **Narrow panes** shorten the hints to arrows: `j: ↓ k: ↑ h: ▸ l: ▾  Esc`.
 - **After Esc:** the file you were in stays open. At Claude's next change, the pane moves back to the newest file.
-- **Size:** the pane is 8 rows tall, and grows to 16 to fit the newest file, or the code. In fullscreen mode it docks beside the chat.
+- **Size:** the pane is 8 rows tall, and grows to 16 to fit the newest file, or the code; 20 during a walkthrough. In fullscreen mode it docks beside the chat.
 
 </details>
 
@@ -172,21 +176,23 @@ How it fits: called by Order#total.
    15 +    subtotal * rate
    16 +  end
 ────────────────────────────────────────
-n: next p: back  d: ⇣ u: ⇡  Esc
+n: next p: back q: end  d: ⇣ u: ⇡  Esc
 ```
 
 - **One piece of work:** the repository changed last, or the one you name, as `/walkthrough fix-tax`. Claude names the others in one line.
 - **At most 8 steps, then *Try it*:** the classes and methods that matter, in the order the code runs.
 - **The list is the route:** a row a step, its title and the method or file it is.
 - **Each step:** its code, numbered as in the file now, with the lines that matter tinted.
-- **Claude's notes, in the pane:** above the code, what it does, why it changed, what to look at, and what it connects to, in shades of steel blue, lightest first.
-- **Instant steps:** Claude writes every step's notes up front, so <kbd>n</kbd>, <kbd>p</kbd>, <kbd>j</kbd>, <kbd>k</kbd>, the arrows and <kbd>Enter</kbd> on a row move at once, with no wait for Claude.
+- **What the work is for:** above every step, a line on what you asked for and what the work does for you now.
+- **Each step says what happens there:** its title is a short sentence, not a name.
+- **Claude's notes, in the pane:** above the code, what happens, the problem it solves, what to look at, and what runs it, each line in its own colour. Written for someone who didn't write the code.
+- **Instant steps:** Claude writes every step's notes up front, so <kbd>n</kbd>, <kbd>p</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd> and <kbd>Enter</kbd> on a row move at once, with no wait for Claude.
 - **The keys come to the pane:** once Claude's turn ends, the pane takes the keys, so <kbd>n</kbd> works straight away. If it can't, a toast says which key gives it them.
 - **A quiet chat:** Claude says nothing there and waits.
 - **Questions:** press <kbd>Esc</kbd> and ask. Claude is told which step you're on, and the pane takes the keys back after it answers.
 - **Progress:** a ✓ marks each step you've seen, and a number each one still to come.
 - **The last step, *Try it*:** in the pane, the command to run or the key to press, and what you should see.
-- **Stopping:** press <kbd>n</kbd> on the last step, type `/code-map hide`, or move on to other work.
+- **Stopping:** press <kbd>q</kbd> in the pane, or <kbd>n</kbd> on the last step, and the pane shows the map again. Or type `/code-map hide`, or move on to other work.
 - **Coming back:** after `--continue`, the pane is back on your step, and `/walkthrough` carries on when the walk is of the same work.
 
 <details>
@@ -198,7 +204,7 @@ n: next p: back  d: ⇣ u: ⇡  Esc
 - **A step given without notes** is asked of Claude when you reach it, as before.
 - **A step gone since the route was given is refused:** as a method added this session and then renamed. Claude gives the route again.
 - **A route over 9 steps is refused,** so a long session still gets a short walk.
-- **Under tmux, it also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers. The code's diffs come first, then tests' and docs'; files left out for room are named.
+- **It also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers. The code's diffs come first, then tests' and docs'; files left out for room are named.
 
 </details>
 
@@ -273,8 +279,8 @@ It needs [fzf](https://github.com/junegunn/fzf) 0.53 or later, and colours code 
 
 ### The ✎ notes
 
-- **Cost:** one small call to Claude's Haiku model per change. A plan with no Structure section costs one call too.
-- **What it reads:** your last three messages and the change, up to about 8,000 characters.
+- **Cost:** small calls to Claude's Haiku model: one for each Edit or Write that changes a method, and one for each file whose diff changed in a turn, as the turn ends. A plan with no Structure section costs one call too.
+- **What it reads:** your last three messages and the change, or for a file's note its whole diff, up to about 8,000 characters.
 - **Where the cost shows:** in `/cost`, with the rest of the session.
 
 To turn the notes off, add this to `~/.claude/settings.json`. The mod then makes no model calls at all.
@@ -289,9 +295,11 @@ To turn the notes off, add this to `~/.claude/settings.json`. The mod then makes
 
 Installed from a local copy? Use the key `cc-code-map`.
 
+To see each option and its value now, run `claude plugin configure cc-code-map` from a shell.
+
 ### Colours
 
-You can set each colour in the same `options` block: a hex code, a name such as `green`, or `ansi256(N)`. The defaults come from [Nord](https://www.nordtheme.com), as in [cc-readable-transcript](https://github.com/paulalden/cc-readable-transcript).
+You can set each colour in the same `options` block: a hex code, a name such as `green`, or `ansi256(N)`. One that is not a colour is drawn in its default, and a toast names it when the session starts. The defaults come from [Nord](https://www.nordtheme.com), as in [cc-readable-transcript](https://github.com/paulalden/cc-readable-transcript).
 
 | Option | What it colours | Default |
 | --- | --- | --- |
@@ -369,6 +377,13 @@ The outline is a close guess, not a full parse:
 - **Files changed before an update:** a session running when the mod updated has no copies of them, so it shows git's diff instead. A file git doesn't track has nothing to diff from, and the pane says so.
 
 </details>
+
+## Troubleshooting
+
+- **No pane:** Claude Code shows a pane above the prompt by itself only in a terminal at least 144 columns wide. A toast says so the first time. `/code-map` opens it in any width.
+- **The keys don't reach the pane:** something is typed at the prompt. Clear it, then press your pane key, <kbd>ctrl</kbd>+<kbd>x</kbd> <kbd>Tab</kbd> by default.
+- **Something went wrong:** the mod writes what failed to Claude Code's debug log. Start Claude Code with `claude --debug`: each line says what the map was doing, as `mapping a change: …`, then the error.
+- **Uninstall:** run `/plugin uninstall cc-code-map`. Its saved maps are in `~/.cache/cc-code-map/`, which you can delete.
 
 ## Developing
 

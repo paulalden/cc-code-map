@@ -20,10 +20,17 @@ export const parsed = (text: string, open: string, close: string): unknown => {
 }
 
 export const oneLine = (text: string): string => {
-  const line = text.replace(/\s+/g, ' ').trim()
+  // Control characters, as escapes the popup would draw, go too.
+  const line = text.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
 
   return line.length > MAX_WHY ? `${line.slice(0, MAX_WHY - 1)}…` : line
 }
+
+// A note begun as a sentence, as "Adds tax", begins as the rest do, "adds
+// tax". A first word in capitals, as README, or a name, as Order#tax, is
+// kept as it is.
+export const lowered = (line: string): string =>
+  /^[A-Z][a-z]*\b/.test(line) && !/^[A-Za-z]+[#.:]/.test(line) ? `${line[0]!.toLowerCase()}${line.slice(1)}` : line
 
 export const KINDS = ['added', 'changed', 'removed'] as const
 

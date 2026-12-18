@@ -3,12 +3,12 @@ import type { EngineInterface, Register, ToolSpec } from 'claude-code'
 
 import type { MapFile, Walk, WalkStep } from '../types'
 import { languageOf, outline } from './outline'
-import { changeOf, changeText, compared, hunks, laid, merged, placesOf } from './changes'
+import { changeOf, changeText, compared, fingerprint, hunks, laid, merged, placesOf } from './changes'
 import type { Written } from './changes'
-import { ASKED_KEPT, MAX_ASKED, MAX_MODEL_CALLS, MODEL, MODEL_MS } from './limits'
-import { oneLine, parsed, planned, structured } from './plan'
+import { ASKED_KEPT, MAX_ASKED, MAX_CHANGE, MAX_MODEL_CALLS, MODEL, MODEL_MS } from './limits'
+import { lowered, oneLine, parsed, planned, structured } from './plan'
 import { isClaudesOwn, shown } from './paths'
-import { coloursOf, sgrOf } from './colours'
+import { badColours, coloursOf, sgrOf } from './colours'
 import { listing, rowsOf, stepRows } from './rows'
 import type { Row } from './rows'
 import { popupList } from './popup'
@@ -24,25 +24,19 @@ import {
   diffsFor,
   headOf,
   keptBefore,
-  numbered,
   rootOf,
   savedDiff,
 } from './diffs'
 import {
-  MAX_WALK_CODE,
   NO_WALK,
   TRY_KEY,
   WALK_GIVEN,
   WALK_NEXT,
-  WALK_NOTES,
-  WALK_SHOWN,
   WALK_SPEC,
   WALK_TOOL_NAMES,
-  WALK_TRIED,
-  WALK_TRY,
+  codeText,
   argsOf,
   isNone,
-  isPointedAt,
   isShowable,
   isWalkOf,
   isWalkOn,
@@ -53,8 +47,10 @@ import {
   stepAsked,
   stepKey,
   stepLabel,
+  walkAnswer,
   walkContext,
   walkTo,
+  goalOf,
   workOf,
 } from './walkthrough'
 import type { WalkAnswer, WalkInput } from './walkthrough'
@@ -64,6 +60,7 @@ import {
   codeHeadOf,
   codeLayout,
   framed,
+  filePlace,
   keyRow,
   listColumn,
   listLayout,
@@ -119,7 +116,8 @@ const helpText = (focusKey: string): string =>
     '/code-map popup: the map in a tmux popup; outside tmux, as text here.',
     '/code-map hide, show or pane: hide the pane, show it, or swap. Hidden, it stays hidden until shown.',
     '/walkthrough: Claude walks you through the changes, a step at a time, in the pane.',
-    'In the pane: j and k move; l opens a file, then shows the code; h hides it, then closes the file; d and u scroll the code; n is the next step in a walkthrough; Esc goes back.',
+    'In the pane: j and k, or the arrows, move; l opens a file, then shows the code; h hides it, then closes the file; Enter shows or hides the row\'s code; d and u scroll the code; Esc goes back.',
+    'In a walkthrough: n is the next step, p the one before, and q ends it; Enter on a step goes there.',
   ].join('\n')
 const WALKTHROUGH = 'cc-code-map:walkthrough'
 // Above the prompt, the pane asks for this many rows, not a third of the
@@ -127,8 +125,10 @@ const WALKTHROUGH = 'cc-code-map:walkthrough'
 // Docked beside a fullscreen transcript, it takes the dock's height.
 const ROWS = 8
 const MAX_ROWS = 16
-// A walkthrough's pane: room for Claude's notes on a step above its code.
-const WALK_ROWS = 20
+// A walkthrough's pane: room for Claude's notes on a step above its code,
+// and as much of the code as fits, so d is pressed less. Claude Code gives
+// a pane no more than the screen spares, so this asks for plenty.
+const WALK_ROWS = 40
 // The ring is put back on the highlight a moment after a redraw, once the
 // rows it lands on are drawn.
 const REFOCUS_MS = 50
@@ -153,7 +153,7 @@ async function explain($: EngineInterface, ask: Explaining): Promise<void> {
   const reasons = new Map<string, string>()
 
   for (const [name, why] of Object.entries(data)) {
-    if (typeof why === 'string' && why.trim() !== '') reasons.set(name, oneLine(why))
+    if (typeof why === 'string' && why.trim() !== '') reasons.set(name, lowered(oneLine(why)))
   }
 
   const isLatest = (name: string) => ask.latest.get(`${ask.path}\n${name}`) === ask.seq
@@ -163,11 +163,13 @@ async function explain($: EngineInterface, ask: Explaining): Promise<void> {
     list.map(file => {
       if (file.path !== ask.path) return file
 
+      // The file's own line, from its whole diff: kept with the diff it was
+      // read from, so it is asked for again only once that differs.
+      const isWhole = ask.noted !== undefined && whole !== undefined && isLatest('*')
+
       return {
         ...file,
-        ...(ask.names.length === 0 && whole !== undefined && isLatest('*')
-          ? { why: whole }
-          : {}),
+        ...(isWhole ? { why: whole, noted: ask.noted } : {}),
         items: file.items.map(item => {
           const why = reasons.get(item.name)
 
@@ -260,8 +262,10 @@ async function restored($: EngineInterface, where: Where): Promise<boolean> {
 
   try {
     text = String(await $.fs.read(`${dir}/${MAP_FILE}`))
-  } catch {
-    // None saved: a new session.
+  } catch (error) {
+    // None saved: a new session. One there but unreadable is logged.
+    if (await $.fs.exists(`${dir}/${MAP_FILE}`).catch(() => false)) logged($, 'restoring the saved map', error)
+
     return false
   }
 
@@ -269,6 +273,10 @@ async function restored($: EngineInterface, where: Where): Promise<boolean> {
 
   if ('problem' in found) {
     logged($, 'restoring the saved map', found.problem)
+    // Kept aside, as the map saved next writes over it.
+    await $.fs
+      .write(`${dir}/${MAP_FILE}.damaged`, text)
+      .catch(error => logged($, 'keeping the damaged map aside', error))
 
     return false
   }
@@ -342,18 +350,22 @@ const rowsWanted = (rows: readonly Row[]): number => {
   return Math.min(Math.max(needed, ROWS), MAX_ROWS)
 }
 
+// A file's lines asked for as a turn ends: its whole diff, and its
+// fingerprint, kept with the line.
+type NoteWanted = { path: string; names: string[]; change: string; noted: string }
+
 // After a turn, the map as the files now stand, Bash's changes too: each
 // file's diff built again and its counts from it; each thing in it where
 // it now is; and what changed in it read again from where its diff starts,
 // so the list and the diff agree: this session's copy of the file, or,
 // for git's diff, its last commit. Each thing keeps its line.
-async function refreshed($: EngineInterface, where: Where): Promise<void> {
+async function refreshed($: EngineInterface, where: Where): Promise<NoteWanted[]> {
   where.built.views.clear()
   where.built.wholes.clear()
 
   const list = await read($, files)
-  // By path: the file as read, and as read again.
-  const fresh = new Map<string, { was: string; now: MapFile }>()
+  // By path: the file as read, and as read again; and its whole diff.
+  const fresh = new Map<string, { was: string; now: MapFile; diff: string }>()
 
   for (const file of list) {
     const now = await $.fs.read(file.path).then(String, () => undefined)
@@ -388,7 +400,9 @@ async function refreshed($: EngineInterface, where: Where): Promise<void> {
         ? countsOf(view.lines)
         : { added: file.added, removed: file.removed }
 
-    fresh.set(file.path, { was: JSON.stringify(file), now: { ...file, ...counts, items } })
+    const diff = view.source === 'session' || view.source === 'uncommitted' ? view.lines.join('\n') : ''
+
+    fresh.set(file.path, { was: JSON.stringify(file), now: { ...file, ...counts, items }, diff })
   }
 
   // A file changed again meanwhile is newer than this reading: it stays.
@@ -399,6 +413,18 @@ async function refreshed($: EngineInterface, where: Where): Promise<void> {
       return seen !== undefined && seen.was === JSON.stringify(file) ? seen.now : file
     }),
   )
+  // Each file whose diff differs from the one its line was read from, by
+  // Edit, Write or Bash: its line asked for again, from the whole diff,
+  // with a line on each method that has none.
+  return [...fresh.values()].flatMap(({ now, diff }) => {
+    const noted = fingerprint(diff)
+
+    if (diff === '' || noted === now.noted) return []
+
+    const names = now.items.filter(item => item.why === undefined && item.kind !== 'removed').map(item => item.name)
+
+    return [{ path: now.path, names, change: diff.length > MAX_CHANGE ? `${diff.slice(0, MAX_CHANGE)}\n…` : diff, noted }]
+  })
 }
 
 // The pane's rows: room for the code while it shows, else for the file
@@ -429,22 +455,28 @@ async function reveal($: EngineInterface, where: Where): Promise<void> {
 
 // Opens the pane, or sizes it again: as many rows as paneRows asks for,
 // unless given; and given the keys, when asked.
+// Open but not drawn, as Claude Code places a pane unasked only on a wide
+// terminal: a toast says so, once, and how to show it.
 async function paneOpened($: EngineInterface, where: Where, rows?: number, isFocused = false): Promise<void> {
-  await $.ui.open({
+  const opened = await $.ui.open({
     id: PANE,
     title: TITLE,
     backgroundColor: where.colours.background,
     rows: rows ?? (await paneRows($, where)),
     ...(isFocused ? { focus: true } : {}),
   })
+
+  if (!opened.isPlaced && !where.isNarrowTold && /columns/.test(opened.reason)) {
+    where.isNarrowTold = true
+    $.ui.toast(`Code map: the terminal is too narrow for the pane to show by itself. /code-map shows it.`)
+    logged($, 'opening the pane', opened.reason)
+  }
 }
 
 async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): Promise<PaneView> {
   const list = await read($, files)
   const plans = await read($, plan)
   const w = await read($, walk)
-  // The file of the step a walkthrough is on.
-  const walkPath = isWalkOn(w) ? w.steps[w.at]?.path : undefined
   // The file changed last, or with none, the last a plan names.
   const heads = rowsOf(list, plans, where.cwd, where.home, false, new Set()).filter(row => row.type === 'file')
   const newest = (heads.filter(row => row.type === 'file' && row.file !== undefined).pop() ?? heads.pop())?.key
@@ -454,22 +486,21 @@ async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): 
   const kept = where.browse.cursor
   const cursor = kept !== undefined && heads.some(row => row.key === kept.path) ? kept : undefined
 
-  // Browsing, as a file tree: the file changed last, the walkthrough's and
-  // the files l opened, less those h closed, and the file of a method the
-  // highlight is on. The highlight passes over a closed file. At rest, the
-  // file of a method the highlight was left on, else the walkthrough's,
-  // else the file changed last.
+  // Browsing, as a file tree: the file changed last and the files l
+  // opened, less those h closed, and the file of a method the highlight is
+  // on. The highlight passes over a closed file. At rest, the file of a
+  // method the highlight was left on, else the file changed last. (A walk
+  // lists its route instead.)
   const inFile = cursor !== undefined && cursor.key !== cursor.path ? cursor.path : undefined
   const opened = new Set<string>()
 
   if (isBrowsing) {
     opened.add(newest ?? '')
-    if (walkPath !== undefined) opened.add(walkPath)
     for (const path of where.browse.opened) opened.add(path)
     if (inFile !== undefined) opened.add(inFile)
     for (const path of where.browse.shut) opened.delete(path)
   } else {
-    opened.add(inFile ?? walkPath ?? newest ?? '')
+    opened.add(inFile ?? newest ?? '')
   }
 
   // Walking, the list is the route. Else, a change's one line is not in
@@ -673,41 +704,52 @@ async function stepCodeOf(
   return { code: await codeFor($, where, row) }
 }
 
-// A step's code for Claude, numbered as in the file now, the lines it
-// pointed at marked ▌.
-function codeText(code: CodeView | undefined, w: Walk): string {
-  const lines = (code?.lines ?? []).slice(0, MAX_WALK_CODE).map(line => {
-    const isRemoved = line.number === undefined && line.text.startsWith('-')
-    const number = line.number ?? (line.line === undefined || isRemoved ? '     ' : numbered(line.line))
+// The small model's asks for lines: what it is told, how many run at once,
+// and whether the option has it on.
+type Notes = { told: Told; asking: ReturnType<typeof limiter>; isOn: boolean }
 
-    return `${isPointedAt(w, line.line) ? '▌' : ' '}${number} ${line.text}`
-  })
-  const rest = (code?.lines.length ?? 0) - MAX_WALK_CODE
-  const more = rest > 0 ? `\n… and ${rest} more line${rest === 1 ? '' : 's'}, left out here: read the file for them.` : ''
+// Asks the small model for the lines on a file's methods, and with
+// `noted`, the fingerprint of its whole diff given as the change, the
+// file's own line. Each line kept is the latest asked for: a reply that
+// comes after a newer one's is dropped. Off with the option.
+function noteAsked(
+  $: EngineInterface,
+  where: Where,
+  { told, asking, isOn }: Notes,
+  { path, names, change, noted }: { path: string; names: string[]; change: string; noted?: string },
+): void {
+  if (!isOn) return
 
-  return lines.length === 0 ? (code?.empty ?? 'It is not on the code map now.') : `\`\`\`\n${lines.join('\n')}${more}\n\`\`\``
-}
+  const keys = [...names, ...(noted === undefined ? [] : ['*'])].map(name => `${path}\n${name}`)
 
-// The tool's answer for the step shown: where it is, its code, the steps
-// still to walk, and what Claude does next: give its notes, or, given,
-// say nothing in the chat.
-function walkAnswer(where: Where, w: Walk, code: CodeView | undefined): string {
-  const step = w.steps[w.at]!
-  const of = `Step ${w.at + 1} of ${w.steps.length}`
-  const ahead = w.steps.slice(w.at + 1).map((one, i) => `${w.at + 2 + i}. ${stepLabel(one, where)}`)
-  const still = ahead.length === 0 ? 'This is the last step.' : `Still to walk: ${ahead.join('; ')}.`
-  const hasNotes = (w.notes?.length ?? 0) > 0
+  told.calls += 1
 
-  if (step.path === undefined) {
-    return [`${of}: ${step.title}.${hasNotes ? ' The pane shows your notes.' : ''}`, still, hasNotes ? WALK_TRIED : WALK_TRY].join('\n\n')
-  }
+  const seq = told.calls
 
-  // Lines that miss the code are refused before this.
-  const isMarked = (code?.lines ?? []).some(line => isPointedAt(w, line.line))
-  const marked = isMarked ? ', the lines you pointed at marked ▌' : ''
-  const shows = hasNotes ? 'The pane shows your notes above its code' : 'The pane shows its code'
+  for (const key of keys) told.latest.set(key, seq)
 
-  return [`${of}: ${stepLabel(step, where)}, "${step.title}". ${shows}${marked}:`, codeText(code, w), still, hasNotes ? WALK_SHOWN : WALK_NOTES].join('\n\n')
+  void asking(() =>
+    explain($, {
+      path,
+      label: shown(path, where.cwd, where.home),
+      names,
+      asked: told.asked.join('\n\n').slice(-MAX_ASKED),
+      change,
+      seq,
+      latest: told.latest,
+      ...(noted === undefined ? {} : { noted }),
+    }),
+  )
+    // The lines take rows too.
+    .then(async () => {
+      await savedList($, where)
+      await reveal($, where)
+    })
+    // This call is done: its own places in `latest` go.
+    .finally(() => {
+      for (const key of keys) if (told.latest.get(key) === seq) told.latest.delete(key)
+    })
+    .catch(error => logged($, 'writing the line for a change', error))
 }
 
 // A call of the walkthrough tool: the route, a step, or the end.
@@ -726,7 +768,11 @@ async function walked($: EngineInterface, where: Where, input: WalkInput): Promi
 
     if (typeof steps === 'string') return { deny: steps }
 
-    w = { steps, at: -1, lines: [], walked: [] }
+    const goal = goalOf(input.goal)
+
+    if (typeof goal === 'object') return { deny: goal.problem }
+
+    w = { ...(goal === undefined ? {} : { goal }), steps, at: -1, lines: [], walked: [] }
   }
 
   if (w.steps.length === 0) return { deny: 'No walkthrough is under way: give `steps`, the route, with `step: 1`.' }
@@ -874,10 +920,16 @@ async function stepTo($: EngineInterface, where: Where, to: number): Promise<voi
   where.browse.isNextAsked = true
   where.browse.wantsKeys = true
   $.ui.invalidate('ui.render')
-  void $.prompt.submit({ text: stepAsked(to, w.at) }).catch(error => {
-    where.browse.isNextAsked = false
-    logged($, 'asking for the next step', error)
-  })
+  // Not taken, as by a hook's refusal: n may ask again.
+  void $.prompt
+    .submit({ text: stepAsked(to, w.at) })
+    .then(result => {
+      if (result.drop !== undefined) where.browse.isNextAsked = false
+    })
+    .catch(error => {
+      where.browse.isNextAsked = false
+      logged($, 'asking for the next step', error)
+    })
 }
 
 // At a turn's end, the pane takes the keys for a walk under way, a moment
@@ -896,7 +948,7 @@ async function walkKeys($: EngineInterface, where: Where): Promise<void> {
 
   const pane = (await $.ui.panes()).find(one => one.id === PANE)
 
-  if (!pane?.isFocused) $.ui.toast(`Code map: ${where.focusKey} gives the walkthrough the keys, then n and p.`)
+  if (!pane?.isFocused) $.ui.toast(`Code map: ${where.focusKey} gives the walkthrough the keys, then n and p; q ends it.`)
 }
 
 // n and p, j and k: a step on, or back.
@@ -912,18 +964,24 @@ async function mapStarted($: EngineInterface, where: Where): Promise<void> {
   const isRestored = await restored($, where)
   // Claude's own files, mapped before the map left them out, go; files
   // mapped before the map knew their repository learn it.
-  const kept = (await read($, files)).filter(file => !isClaudesOwn(file.path, where.cwd, where.home))
-  const rooted = await Promise.all(
-    kept.map(async file => {
-      if (file.root !== undefined) return file
-
-      const root = await rootOf($, where, file.path)
-
-      return root === undefined ? file : { ...file, root }
-    }),
+  const unrooted = (await read($, files)).filter(
+    file => file.root === undefined && !isClaudesOwn(file.path, where.cwd, where.home),
+  )
+  const roots = new Map(
+    await Promise.all(unrooted.map(async file => [file.path, await rootOf($, where, file.path)] as const)),
   )
 
-  await update($, files, () => rooted)
+  // Against the map as it is now, not as read before the waits above: a
+  // change mapped meanwhile, as after a reload, is kept.
+  await update($, files, current =>
+    current
+      .filter(file => !isClaudesOwn(file.path, where.cwd, where.home))
+      .map(file => {
+        const root = file.root === undefined ? roots.get(file.path) : undefined
+
+        return root === undefined ? file : { ...file, root }
+      }),
+  )
 
   // Reloaded or restarted in a walkthrough: the pane on its step.
   const w = await read($, walk)
@@ -950,6 +1008,7 @@ export const register: Register = (on, options) => {
     queue: Promise.resolve(),
     focusKey: FOCUS_KEY,
     colours: coloursOf(options, false),
+    isNarrowTold: false,
     browse: {
       opened: new Set(),
       shut: new Set(),
@@ -971,6 +1030,8 @@ export const register: Register = (on, options) => {
   // waits its turn rather than asking all at once.
   const asking = limiter(MAX_MODEL_CALLS)
 
+  const noting: Notes = { told, asking, isOn: explains }
+
   on('session.start', async ($, e, next) => {
     const pane = (await $.env.get('TMUX_PANE').catch(() => undefined)) ?? ''
     const kind = (await $.env.get('CLAUDE_CODE_SESSION_KIND').catch(() => undefined)) ?? ''
@@ -981,6 +1042,12 @@ export const register: Register = (on, options) => {
     where.session = (await $.session.id().catch(() => '')).replace(/[^A-Za-z0-9_-]/g, '')
     where.isBackground = kind === 'bg'
     where.colours = coloursOf(options, Boolean(await $.env.get('TMUX').catch(() => undefined)))
+
+    const bad = badColours(options)
+
+    if (bad.length > 0) {
+      $.ui.toast(`Code map: ${bad.join(', ')} ${bad.length === 1 ? 'is not a colour' : 'are not colours'}, so ${bad.length === 1 ? 'its default is' : 'their defaults are'} used.`)
+    }
     where.dir =
       where.home === '' || where.session === '' ? undefined : `${cacheOf(where.home)}/sessions/${where.session}`
     seated(where, pane === '' ? undefined : pane)
@@ -992,6 +1059,7 @@ export const register: Register = (on, options) => {
         name: COMMAND,
         description:
           'Browse the changes Claude made this session in the pane; /code-map popup, hide, show, pane or help',
+        argumentHint: '[popup | hide | show | pane | help]',
       })
     } catch (error) {
       logged($, 'registering /code-map', error)
@@ -1042,7 +1110,8 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => failed($, 'reading your message', e, next))
 
   on('command.run', { command: COMMAND }, async ($, e) => {
-    const args = e.args.trim()
+    // As typed, in any case: /code-map Popup is /code-map popup.
+    const args = e.args.trim().toLowerCase()
 
     if (!ARGS.includes(args)) {
       const near = ARGS.find(
@@ -1186,7 +1255,9 @@ export const register: Register = (on, options) => {
           where.focusKey = key
         })
         .catch(error => logged($, 'reading your keybindings', error))
-      void queued($, where, 'reading the files again after a turn', () => refreshed($, where))
+      void queued($, where, 'reading the files again after a turn', async () => {
+        for (const one of await refreshed($, where)) noteAsked($, where, noting, one)
+      })
       void savedList($, where)
         .then(() => $.ui.invalidate('ui.render'))
         .catch(error => logged($, 'drawing the pane again after a turn', error))
@@ -1278,36 +1349,11 @@ export const register: Register = (on, options) => {
         await savedList($, where)
         await reveal($, where)
 
-        if (explains) {
-          const names = (change?.items ?? []).map(item => item.name)
-          const keys = (names.length > 0 ? names : ['*']).map(name => `${path}\n${name}`)
+        // A line on each method this change touched, now; the file's own
+        // line as the turn ends, from its whole diff.
+        const names = (change?.items ?? []).map(item => item.name)
 
-          told.calls += 1
-
-          const seq = told.calls
-
-          for (const key of keys) told.latest.set(key, seq)
-
-          void asking(() => explain($, {
-            path,
-            label: shown(path, where.cwd, where.home),
-            names,
-            asked: told.asked.join('\n\n').slice(-MAX_ASKED),
-            change: changeText(result),
-            seq,
-            latest: told.latest,
-          }))
-            // The lines take rows too.
-            .then(async () => {
-              await savedList($, where)
-              await reveal($, where)
-            })
-            // This call is done: its own places in `latest` go.
-            .finally(() => {
-              for (const key of keys) if (told.latest.get(key) === seq) told.latest.delete(key)
-            })
-            .catch(error => logged($, 'writing the line for a change', error))
-        }
+        if (names.length > 0) noteAsked($, where, noting, { path, names, change: changeText(result) })
       }
     } catch (error) {
       // Left out of the map.
@@ -1464,7 +1510,7 @@ export const register: Register = (on, options) => {
       where.browse.cursor = view.cursor
       const w = await read($, walk)
       const steps = stepView(w, where.browse.cursor)
-      const { isWalking, isTrying, isOnStep, stepOf } = steps
+      const { isWalking, isTrying, isOnStep } = steps
 
       if (rows.length === 0) {
         return (
@@ -1511,11 +1557,12 @@ export const register: Register = (on, options) => {
           : list.showsCode && picked?.type === 'step'
             ? { lines: [], empty: 'This step is no longer on the code map.' }
             : undefined
-      const { why, stepLine, notes } = codeHeadOf(w, steps, picked, code, isTryShown)
+      const { why, goal, stepLine, notes } = codeHeadOf(w, steps, picked, code, isTryShown)
       const shown = codeLayout(code, list, room, {
         w,
         isOnStep,
         why,
+        goal,
         stepLine,
         notes,
         top: where.browse.codeTop,
@@ -1532,6 +1579,7 @@ export const register: Register = (on, options) => {
         press: key => rowPressed($, where, key).catch(error => logged($, 'showing the code', error)),
         next: () => stepBy($, where, 1).catch(error => logged($, 'going to the next step', error)),
         back: () => stepBy($, where, -1).catch(error => logged($, 'going back a step', error)),
+        end: () => walkEnded($, where).catch(error => logged($, 'ending the walk', error)),
         move: by =>
           (isWalking ? stepBy($, where, by) : stepped($, where, by)).catch(error => logged($, 'moving the highlight', error)),
         fold: isOpening => folded($, where, isOpening).catch(error => logged($, 'opening or closing a file', error)),
@@ -1541,10 +1589,10 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column">
           <Box flexDirection={list.isStacked ? 'column' : 'row'}>
-            {listColumn(ui, c, view, list, room, w, stepOf, actions)}
+            {listColumn(ui, c, view, list, room, w, actions)}
             {code === undefined
               ? null
-              : codeColumn(ui, c, code, list, shown, room, { w, isOnStep, why, stepLine, notes })}
+              : codeColumn(ui, c, code, list, shown, room, { w, isOnStep, why, goal, stepLine, notes })}
           </Box>
           <Text color={c.quiet} wrap="truncate-end">
             {'─'.repeat(Math.max(e.props.bodyColumns, 1))}
@@ -1555,7 +1603,7 @@ export const register: Register = (on, options) => {
             list,
             shown,
             room,
-            { w, isNextAsked: where.browse.isNextAsked, focusKey: where.focusKey },
+            { w, isNextAsked: where.browse.isNextAsked, focusKey: where.focusKey, place: filePlace(view) },
             actions,
           )}
         </Box>

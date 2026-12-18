@@ -4,6 +4,7 @@
 
 import type { EngineInterface } from 'claude-code'
 
+import { RUN_MS } from './limits'
 import type { Where } from './state'
 
 // The copy of a file as it was before this session first changed it.
@@ -66,7 +67,7 @@ export async function tidied($: EngineInterface, where: Where): Promise<void> {
     '-mtime',
     '+30',
     '-delete',
-  ])
+  ], { timeoutMs: RUN_MS })
   // Never this session's own: one started again after 30 days still has
   // the copies its files were diffed from.
   const own = where.session === '' ? [] : ['-not', '-path', `${cache}/sessions/${where.session}/*`]
@@ -84,6 +85,6 @@ export async function tidied($: EngineInterface, where: Where): Promise<void> {
     '+30',
     ...own,
     '-delete',
-  ])
-  await $.process.run(['find', `${cache}/sessions`, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '-empty', '-delete'])
+  ], { timeoutMs: RUN_MS })
+  await $.process.run(['find', `${cache}/sessions`, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '-empty', '-delete'], { timeoutMs: RUN_MS })
 }

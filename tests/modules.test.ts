@@ -2,14 +2,14 @@ import { expect, test } from 'claude-code/testing'
 
 import type { MapFile, Walk } from '../types'
 import { planAsked, whyAsked } from '../hooks/asks'
-import { compared, laid, placesOf } from '../hooks/changes'
-import { coloursOf, sgrOf } from '../hooks/colours'
+import { changeOf, compared, laid, placesOf } from '../hooks/changes'
+import { badColours, coloursOf, sgrOf } from '../hooks/colours'
 import { codeHeadOf, stepView } from '../hooks/pane'
 import { popupList } from '../hooks/popup'
 import { rowsOf } from '../hooks/rows'
 import { mapRead } from '../hooks/saved'
 import type { Where } from '../hooks/state'
-import { TRY_KEY, argsOf, notesOf, rangesOf, routeOf, workOf } from '../hooks/walkthrough'
+import { TRY_KEY, argsOf, goalOf, notesOf, rangesOf, routeOf, workOf } from '../hooks/walkthrough'
 
 // Run with `claude plugin test .` from the repo's root.
 //
@@ -83,6 +83,14 @@ test('each route the tool refuses says why, so Claude can put it right', async (
   expect(routeOf([{ path: 'lib/cart.rb', name: 'Cart#add', title: 'A' }], [ORDER, CART], WHERE)).toContain(
     'Its classes and methods: none. Or leave the name out, for the whole file.',
   )
+})
+
+test("a walk's goal is one line of text, or none; too long or not text says so", async () => {
+  expect(goalOf(undefined)).toBeUndefined()
+  expect(goalOf('  ')).toBeUndefined()
+  expect(goalOf('You asked for VAT.\n  Totals now add it.')).toBe('You asked for VAT. Totals now add it.')
+  expect(goalOf(7)).toEqual({ problem: '`goal` is text: what was asked for, and what the work does now.' })
+  expect(goalOf('a'.repeat(241))).toEqual({ problem: '`goal` is 241 characters: keep it under 240, one or two sentences.' })
 })
 
 test('lines pointed at are ranges, single lines, or none; anything else says how to write them', async () => {
@@ -253,6 +261,9 @@ test("the popup's list: a line a row, its fields by tab, and the row of the file
 test('a colour option is a hex code, a name or ansi256(N); a typo is the default', async () => {
   const colours = coloursOf({ added: 'green', removed: ' #f00 ', changed: 'ansi256(3)', quiet: 'not a colour!' }, false)
 
+  // Named, so the map can say which; one left empty is not.
+  expect(badColours({ added: 'green', quiet: 'not a colour!', picked: '', changed: 'grene!' })).toEqual(['changed', 'quiet'])
+
   expect(colours).toMatchObject({ added: 'green', removed: '#f00', changed: 'ansi256(3)', quiet: '#616d85' })
   // Under tmux, the default tint is a grey of the 256; a tint you chose stays.
   expect(coloursOf({}, true).picked).toBe('ansi256(237)')
@@ -306,14 +317,11 @@ test("the pane knows a walk's step, whether the highlight is on it, and the head
   const on = stepView(w, { key: `${ORDER.path} Order#tax` })
 
   expect(on).toMatchObject({ isWalking: true, isTrying: false, isOnStep: true })
-  // Two steps on one row: the first.
-  expect([...on.stepOf.entries()]).toEqual([[`${ORDER.path} Order#tax`, 0]])
   expect(stepView(w, undefined).isOnStep).toBe(false)
   // Try it has a row of its own, with no file.
   expect(stepView({ ...w, at: 2 }, { key: TRY_KEY })).toMatchObject({ isTrying: true, isOnStep: true })
   expect(stepView({ ...w, at: 2 }, undefined)).toMatchObject({ isTrying: true, isOnStep: false })
   expect(stepView({ ...w, at: -1 }, undefined)).toMatchObject({ isWalking: false, isOnStep: false })
-  expect(stepView({ ...w, at: -1 }, undefined).stepOf.size).toBe(0)
 
   const item = ORDER.items[1]!
   const picked = { type: 'item' as const, key: `${ORDER.path} Order#tax`, path: ORDER.path, item }
@@ -351,4 +359,15 @@ test('the asks say what is not known, and cut a plan to the most read', async ()
   expect(why).toContain('The names: (none)')
   expect(why.endsWith('The change:\n+ def tax')).toBe(true)
   expect(planAsked(`START${'x'.repeat(30_000)}`).endsWith('x'.repeat(20)) && planAsked('x'.repeat(30_000)).length < 30_000).toBe(true)
+})
+
+test('an Edit that replaces all changes each method it is in; one that does not, the first alone', async () => {
+  const before = 'def a\n  1\nend\n\ndef b\n  1\nend\n'
+  const changed = (replaceAll: boolean) =>
+    changeOf({ originalFile: before, oldString: '  1', newString: '  2', replaceAll }, '/w/x.rb').change?.items.map(
+      item => `${item.kind} ${item.name}`,
+    )
+
+  expect(changed(true)).toEqual(['changed a', 'changed b'])
+  expect(changed(false)).toEqual(['changed a'])
 })

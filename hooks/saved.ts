@@ -24,7 +24,7 @@ const isKind = (value: unknown): boolean => KINDS.some(kind => kind === value)
 export const isSavedFile = (value: unknown): value is MapFile => {
   if (typeof value !== 'object' || value === null) return false
 
-  const { path, root, added, removed, items, why } = value as Partial<Record<keyof MapFile, unknown>>
+  const { path, root, added, removed, items, why, noted } = value as Partial<Record<keyof MapFile, unknown>>
 
   return (
     isText(path) &&
@@ -32,6 +32,7 @@ export const isSavedFile = (value: unknown): value is MapFile => {
     Number.isInteger(added) &&
     Number.isInteger(removed) &&
     isTextOrNone(why) &&
+    isTextOrNone(noted) &&
     Array.isArray(items) &&
     items.every(item => {
       if (typeof item !== 'object' || item === null) return false
@@ -70,7 +71,7 @@ const isRange = (range: unknown): range is [number, number] =>
 export const walkOf = (saved: unknown): Walk => {
   if (typeof saved !== 'object' || saved === null) return NO_WALK
 
-  const { steps, at, lines, walked, notes } = saved as Partial<Record<keyof Walk, unknown>>
+  const { goal, steps, at, lines, walked, notes } = saved as Partial<Record<keyof Walk, unknown>>
   const isStep = (step: unknown): step is WalkStep =>
     typeof step === 'object' &&
     step !== null &&
@@ -88,13 +89,22 @@ export const walkOf = (saved: unknown): Walk => {
     !lines.every(isRange) ||
     !Array.isArray(walked) ||
     !walked.every(Number.isInteger) ||
-    !(notes === undefined || (Array.isArray(notes) && notes.every(isText)))
+    !(notes === undefined || (Array.isArray(notes) && notes.every(isText))) ||
+    !(goal === undefined || typeof goal === 'string')
   ) {
     return NO_WALK
   }
 
   // A walk saved before notes, or with none yet, has none.
-  return { steps, at: at as number, lines, walked: walked as number[], ...(notes === undefined ? {} : { notes }) }
+  // A walk saved before goals has none.
+  return {
+    ...(goal === undefined ? {} : { goal: goal as string }),
+    steps,
+    at: at as number,
+    lines,
+    walked: walked as number[],
+    ...(notes === undefined ? {} : { notes }),
+  }
 }
 
 // A saved map read back, as text: the map, its files and plans not whole

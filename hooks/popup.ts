@@ -7,8 +7,9 @@ import { MARK, sgr } from './colours'
 import type { Colours } from './colours'
 import { rowsOf } from './rows'
 
-// Tabs part a line's fields, so no field may hold one.
-const field = (text: string): string => text.replace(/[\t\r\n]+/g, ' ')
+// Tabs part a line's fields, so no field may hold one; and fzf draws
+// escapes, so no field holds a control character.
+const field = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
 
 export type Line = {
   shown: string

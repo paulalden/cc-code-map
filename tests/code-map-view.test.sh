@@ -4,7 +4,7 @@
 #
 #   bash tests/code-map-view.test.sh
 #
-# The list's fields, by tab, as popupList in hooks/register.tsx writes them:
+# The list's fields, by tab, as popupList in hooks/popup.ts writes them:
 # shown, kind, path, line, diff, name, why, a method's last line.
 
 set -u
@@ -241,7 +241,12 @@ has 'a thing changed shows what went and what came' "$out" $'    6    def total\
 printf 'class Order\n  def tax\n    1\n  end\n\n  def total\n    2\n  end\nend\n' >"$dir/o.before"
 has 'a file the same as its copy has no changes' \
   "$("$view" --preview "$dir" file "$code/order.rb" 1 o.diff order.rb '' | plain)" 'No changes to this file.'
-find "$dir/o.before" -delete
+# Made binary, as by Bash: said so, as the pane does, not "no changes".
+printf 'a\0b' >"$code/bin.dat"
+printf 'text\n' >"$dir/b.before"
+has 'a file made binary says so' \
+  "$("$view" --preview "$dir" file "$code/bin.dat" 1 b.diff bin.dat '' | plain)" 'A binary file now: diff has no lines to show.'
+find "$dir/o.before" "$dir/b.before" "$code/bin.dat" -delete
 
 # The popup itself, with a stand-in fzf in front of the real one.
 bin="$work/bin"

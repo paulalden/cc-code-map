@@ -31,13 +31,10 @@ const COLOURS = {
 
 export type Colours = typeof COLOURS
 
-// A walkthrough step's notes: one colour, lightest first, a step darker
-// each line, so each reads apart without many colours at once. Nord's
-// steel blue, well apart from the diff's green, red and yellow. As 256
-// colours, so tmux draws them as they are: #87d7ff, #87afd7 and #5f87af,
-// the darkest kept for a fourth note and a fifth. Not 153, #afd7ff, which
-// themes such as Nord's for kitty set to orange.
-export const NOTE_COLOURS = ['ansi256(117)', 'ansi256(110)', 'ansi256(67)', 'ansi256(67)', 'ansi256(67)'] as const
+// A walkthrough step's notes: a colour each line, so each reads apart, as
+// the diff's added and removed lines do. Nord's frost cyan, purple,
+// orange, blue and teal, none the diff's green, red or yellow.
+export const NOTE_COLOURS = ['#88c0d0', '#b48ead', '#d08770', '#81a1c1', '#8fbcbb'] as const
 
 const COLOUR = /^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-zA-Z]+|ansi256\(\d{1,3}\))$/
 
@@ -45,6 +42,15 @@ const COLOUR = /^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-zA-Z]+|ansi256\(\d{1,3}\))$
 // grey: there, left at its default, it is the grey Claude Code puts behind
 // your messages instead.
 const PICKED_UNDER_TMUX = 'ansi256(237)'
+
+// The colour settings set to something that is not a colour, so the map
+// can say which: each is drawn in its default.
+export const badColours = (options: Readonly<Record<string, unknown>>): string[] =>
+  (Object.keys(COLOURS) as (keyof Colours)[]).filter(key => {
+    const value = options[key]
+
+    return typeof value === 'string' && value.trim() !== '' && !COLOUR.test(value.trim())
+  })
 
 // A value that is not a colour falls back to the default, so a typo never
 // leaves the map undrawn.

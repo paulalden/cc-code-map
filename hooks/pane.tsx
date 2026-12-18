@@ -12,6 +12,9 @@ import type { Row } from './rows'
 import { TRY_KEY, WALK_LEAD, isPointedAt, isWalkOn, stepKey } from './walkthrough'
 import type { CodeView } from './state'
 
+// Above a walk's every step, what the work is for.
+const GOAL_LABEL = 'The work: '
+
 // A walk's keys take this many columns more.
 const WALK_KEYS_COLUMNS = 10
 
@@ -74,16 +77,13 @@ export const slotKey = (slot: number): string => `${SLOT}${slot}`
 export const slotOf = (key: string | undefined): number | undefined =>
   key?.startsWith(SLOT) ? Number(key.slice(SLOT.length)) : undefined
 
-// A walkthrough as the pane draws it: the step it is on, and whether the
-// highlight is there; the last step, how to try the change, has no row,
-// so it is there with no row highlighted. And each row a step is on, by
-// its place in the route: the first, where two are on one row.
+// A walkthrough as the pane draws it: the step it is on, whether it is
+// the last, Try it, and whether the highlight is on its row.
 export type StepView = {
   isWalking: boolean
   step?: WalkStep
   isTrying: boolean
   isOnStep: boolean
-  stepOf: ReadonlyMap<string, number>
 }
 
 export const stepView = (w: Walk, cursor: { key: string } | undefined): StepView => {
@@ -91,15 +91,8 @@ export const stepView = (w: Walk, cursor: { key: string } | undefined): StepView
   const step = isWalking ? w.steps[w.at] : undefined
   const isTrying = step !== undefined && step.path === undefined
   const isOnStep = step !== undefined && cursor?.key === (stepKey(step) ?? TRY_KEY)
-  const stepOf = new Map<string, number>()
 
-  for (const [at, one] of w.steps.entries()) {
-    const key = stepKey(one)
-
-    if (isWalking && key !== undefined && !stepOf.has(key)) stepOf.set(key, at)
-  }
-
-  return { isWalking, ...(step === undefined ? {} : { step }), isTrying, isOnStep, stepOf }
+  return { isWalking, ...(step === undefined ? {} : { step }), isTrying, isOnStep }
 }
 
 // Above a row's code: on a step, how far along the walk is and what the
@@ -111,7 +104,7 @@ export const codeHeadOf = (
   picked: Row | undefined,
   code: CodeView | undefined,
   isTryShown: boolean,
-): { stepLine?: string; why?: string; notes?: string[] } => {
+): { goal?: string; stepLine?: string; why?: string; notes?: string[] } => {
   const stepLine =
     code !== undefined && steps.isOnStep && steps.step !== undefined
       ? `${w.at + 1} of ${w.steps.length} · ${steps.step.title}`
@@ -129,7 +122,11 @@ export const codeHeadOf = (
           ? row.file?.why
           : undefined
 
+  // What the work is for, above every step's line.
+  const goal = stepLine !== undefined ? w.goal : undefined
+
   return {
+    ...(goal === undefined ? {} : { goal }),
     ...(stepLine === undefined ? {} : { stepLine }),
     ...(why === undefined ? {} : { why }),
     ...(notes === undefined ? {} : { notes }),
@@ -251,6 +248,7 @@ export const codeLayout = (
     w: Walk
     isOnStep: boolean
     why?: string
+    goal?: string
     stepLine?: string
     notes?: readonly string[]
     // The code's first line when last drawn, and whether it is to start at
@@ -278,7 +276,9 @@ export const codeLayout = (
   const belowRoom = list.isStacked ? Math.max(list.room - list.listRoom - 1, 1) : list.room
   // A line saying where the diff came from takes a row, as do the step's,
   // and the change's one line and its rule.
-  const fixed = (code?.note === undefined ? 0 : 1) + (at.stepLine === undefined ? 0 : 1) + whyRows
+  // The goal, and a blank row under it to set it apart from the step.
+  const goalRows = at.goal === undefined ? 0 : wrappedRows(`${GOAL_LABEL}${at.goal}`, columns - 2) + 1
+  const fixed = (code?.note === undefined ? 0 : 1) + (at.stepLine === undefined ? 0 : 1) + whyRows + goalRows
   // A step's notes, each wrapped by words, and their rule over the code.
   // Short of room, each is cut to a row; shorter still, the last go.
   const notes = at.notes ?? []
@@ -309,8 +309,30 @@ export type PaneActions = {
   next: () => unknown
   move: (by: number) => unknown
   back: () => unknown
+  end: () => unknown
   fold: (isOpening: boolean) => unknown
   scroll: (by: number) => unknown
+}
+
+// The list's scroll bar, a cell a row, true where its thumb is: the thumb
+// as long as the share of the list in view, and as far down as the list is
+// scrolled. None while the whole list is in view.
+export const scrollBar = (total: number, room: number, top: number): boolean[] | undefined => {
+  if (total <= room || room < 2) return undefined
+
+  const size = Math.max(1, Math.round((room * room) / total))
+  const start = Math.min(room - size, Math.round((top * (room - size)) / (total - room)))
+
+  return Array.from({ length: room }, (_, i) => i >= start && i < start + size)
+}
+
+// Which file the highlight is in, counted from 1 down the list, and how
+// many files the list has; 0 of 0 while walking, as the list is the route.
+export const filePlace = (view: PaneView): { at: number; of: number } => {
+  const files = view.rows.filter(row => row.type === 'file')
+  const row = view.rows[view.stops[view.at] ?? -1]
+
+  return { at: row === undefined ? 0 : files.findIndex(file => file.path === row.path) + 1, of: files.length }
 }
 
 // The list: from its first row shown, each row the highlight stops on in a
@@ -322,38 +344,25 @@ export const listColumn = (
   list: ListLayout,
   room: Room,
   w: Walk,
-  // Each row a step is on, by its place in the route.
-  stepOf: ReadonlyMap<string, number>,
   actions: PaneActions,
 ) => {
   const { rows, stops } = view
   const top = stops[list.first] ?? 0
   const slots = new Map(stops.map((at, place) => [at, place - list.first]))
+  const bar = scrollBar(rows.length, list.listRoom, top)
 
   return (
     <Box
-      flexDirection="column"
+      flexDirection="row"
       width={list.showsCode && !list.isStacked ? `${Math.round(listShare(isWalkOn(w)) * 100)}%` : '100%'}
       flexShrink={0}
     >
+      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
       {rows.slice(top, top + list.listRoom).map((row, i) => {
         // A change's one line heads the row's code instead.
         if (row.type === 'why') return null
 
         const isPicked = list.hasPick && top + i === stops[view.at]
-        // A step of a walkthrough: ✓ once walked, else its number.
-        const stepAt = stepOf.get(row.key)
-        const stepMark =
-          stepAt === undefined ? null : w.walked.includes(stepAt) && stepAt !== w.at ? (
-            <Text color={c.added} backgroundColor={isPicked ? c.picked : undefined}>
-              {' '}✓
-            </Text>
-          ) : (
-            <Text color={c.quiet} backgroundColor={isPicked ? c.picked : undefined}>
-              {' '}
-              {stepAt + 1}
-            </Text>
-          )
         // The highlighted row: a yellow ▌ on a faint tint, the pointer and
         // tint fzf gives its current row. Each Text carries the tint too:
         // a Box's tint fills only the cells nothing is drawn in.
@@ -456,7 +465,6 @@ export const listColumn = (
                     {' '}−{row.file.removed}
                   </Text>
                 )}
-                {stepMark}
               </Box>
             </Box>
           )
@@ -505,9 +513,7 @@ export const listColumn = (
                 {item.name}
               </Text>
             </Box>
-            {stepMark !== null ? (
-              <Box flexShrink={0}>{stepMark}</Box>
-            ) : item.line === undefined ? null : (
+            {item.line === undefined ? null : (
               <Box flexShrink={0}>
                 <Text color={c.quiet} backgroundColor={tint}>
                   {' '}
@@ -518,6 +524,22 @@ export const listColumn = (
           </Box>
         )
       })}
+      </Box>
+      {bar === undefined ? null : (
+        <Box flexDirection="column" flexShrink={0} paddingLeft={1}>
+          {bar.map((isThumb, i) =>
+            isThumb ? (
+              <Text key={`bar ${i}`} color={c.quiet}>
+                ┃
+              </Text>
+            ) : (
+              <Text key={`bar ${i}`} color={c.quiet} dimColor>
+                │
+              </Text>
+            ),
+          )}
+        </Box>
+      )}
     </Box>
   )
 }
@@ -532,7 +554,7 @@ export const codeColumn = (
   list: ListLayout,
   shown: CodeLayout,
   room: Room,
-  at: { w: Walk; isOnStep: boolean; why?: string; stepLine?: string; notes?: readonly string[] },
+  at: { w: Walk; isOnStep: boolean; why?: string; goal?: string; stepLine?: string; notes?: readonly string[] },
 ) => (
   <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingLeft={list.isStacked ? 0 : 1}>
     {list.isStacked ? (
@@ -540,6 +562,15 @@ export const codeColumn = (
         {'─'.repeat(Math.max(room.columns, 1))}
       </Text>
     ) : null}
+    {at.goal === undefined ? null : (
+      <Text wrap="wrap">
+        <Text color={c.quiet} bold>
+          {GOAL_LABEL}
+        </Text>
+        {at.goal}
+      </Text>
+    )}
+    {at.goal === undefined ? null : <Text> </Text>}
     {at.stepLine === undefined ? null : (
       <Text bold wrap="truncate-end">
         {at.stepLine}
@@ -563,14 +594,17 @@ export const codeColumn = (
       </Text>
     )}
     {(at.notes ?? []).slice(0, shown.notesShown).map((note, i) => {
-      // "What it does: …": its label quiet, as the code's line numbers are; each
-      // note a colour of its own, so the lines read apart.
+      // "What it does: …": its label quiet, as the code's line numbers are,
+      // and bold, to stand at the head of its line; each note a colour of
+      // its own, so the lines read apart. A list, so no full stop at its end.
       const label = /^[A-Z][A-Za-z ]{0,15}: /.exec(note)?.[0] ?? ''
 
       return (
         <Text key={`note ${i}`} wrap={shown.isNotesWrapped ? 'wrap' : 'truncate-end'}>
-          <Text color={c.quiet}>{label}</Text>
-          <Text color={NOTE_COLOURS[i % NOTE_COLOURS.length]}>{note.slice(label.length)}</Text>
+          <Text color={c.quiet} bold>
+            {label}
+          </Text>
+          <Text color={NOTE_COLOURS[i % NOTE_COLOURS.length]}>{note.slice(label.length).replace(/\.$/, '')}</Text>
         </Text>
       )
     })}
@@ -591,7 +625,17 @@ export const codeColumn = (
         </Text>
       )
     ) : (
-      code.lines.slice(shown.top, shown.top + shown.room).map((line, i) => {
+      (() => {
+        // A method's lines: its line numbers, quiet, beside them; on a
+        // step, a file's diff's too, so its notes' numbers can be found.
+        // Each as wide as the widest in the code, and no wider, so the
+        // numbers keep a column as it scrolls with no space to their left.
+        const numberOf = (line: (typeof code.lines)[number]): string | undefined =>
+          line.number ??
+          (at.isOnStep && line.line !== undefined ? (line.text.startsWith('-') ? '' : numbered(line.line)) : undefined)
+        const width = Math.max(0, ...code.lines.map(line => numberOf(line)?.trim().length ?? 0))
+
+        return code.lines.slice(shown.top, shown.top + shown.room).map((line, i) => {
         // The lines a walkthrough's step points at: on the tint.
         const pointed = at.isOnStep && isPointedAt(at.w, line.line) ? c.picked : undefined
         const text = (
@@ -604,11 +648,7 @@ export const codeColumn = (
           </Text>
         )
 
-        // A method's lines: its line numbers, quiet, beside them; on a
-        // step, a file's diff's too, so its notes' numbers can be found.
-        const number =
-          line.number ??
-          (at.isOnStep && line.line !== undefined ? (line.text.startsWith('-') ? '     ' : numbered(line.line)) : undefined)
+        const number = numberOf(line)?.trim().padStart(width)
 
         return number === undefined ? (
           <Box key={`code ${shown.top + i}`} backgroundColor={pointed}>
@@ -626,7 +666,8 @@ export const codeColumn = (
             </Box>
           </Box>
         )
-      })
+        })
+      })()
     )}
   </Box>
 )
@@ -644,10 +685,11 @@ export const keyRow = (
   list: ListLayout,
   shown: CodeLayout,
   room: Room,
-  at: { w: Walk; isNextAsked: boolean; focusKey: string },
+  at: { w: Walk; isNextAsked: boolean; focusKey: string; place: { at: number; of: number } },
   actions: PaneActions,
 ) => {
-  const { w } = at
+  const { w, place } = at
+  const files = `${place.of} file${place.of === 1 ? '' : 's'}`
   const isWalking = isWalkOn(w)
   const isShort = room.columns < KEYS_COLUMNS + (isWalking ? WALK_KEYS_COLUMNS : 0)
   const isLastStep = isWalking && w.at >= w.steps.length - 1
@@ -662,6 +704,10 @@ export const keyRow = (
         <Text> </Text>
         <Button key="back a step" hotkey="p" plain onPress={() => actions.back()}>
           <Text color={c.quiet}>back</Text>
+        </Button>
+        <Text> </Text>
+        <Button key="end walk" hotkey="q" plain onPress={() => actions.end()}>
+          <Text color={c.quiet}>{isShort ? 'end' : 'end walk'}</Text>
         </Button>
         <Text>  </Text>
         <Button key="scroll down" hotkey="d" plain onPress={() => actions.scroll(shown.step)}>
@@ -709,13 +755,20 @@ export const keyRow = (
       ) : null}
       {list.showsCode ? <Text>  </Text> : null}
       <Text color={c.quiet}>{isShort ? 'Esc' : 'Esc: back'}</Text>
+      {place.at > 0 ? (
+        <Text color={c.quiet}>
+          {'  '}
+          {isShort ? `${place.at}/${place.of}` : `file ${place.at} of ${place.of}`}
+        </Text>
+      ) : null}
     </Box>
   ) : isWalking ? (
     <Text color={c.quiet} wrap="truncate-end">
-      Walkthrough {w.at + 1} of {w.steps.length} · {at.focusKey}, then n: {isLastStep ? 'done' : 'next step'}, p: back
+      Walkthrough {w.at + 1} of {w.steps.length} · {at.focusKey}, then n: {isLastStep ? 'done' : 'next step'}, p: back, q: end
     </Text>
   ) : (
     <Text color={c.quiet} wrap="truncate-end">
+      {place.of > 0 ? `${files} · ` : ''}
       {at.focusKey} or /code-map: browse · /code-map popup · /walkthrough · /code-map hide
     </Text>
   )
