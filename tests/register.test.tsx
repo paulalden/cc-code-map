@@ -20,8 +20,10 @@ type Setup = {
   // how long it takes, in all or by what it was asked.
   model?: (prompt: string) => string
   modelMs?: number | ((prompt: string) => number)
-  // The pane is not given the keys when asked.
+  // The pane is not given the keys when asked; or only the first time, as
+  // mid-turn.
   refusesFocus?: boolean
+  refusesFocusOnce?: boolean
   // The small model gives no reply at all.
   modelRefuses?: boolean
   // Writing the popup's files fails.
@@ -143,6 +145,8 @@ const engine = (on: On, setup: Setup = {}) => {
   // What the mod sent to the debug log, and the prompts sent.
   const logs: string[] = []
   const submitted: string[] = []
+  // What each prompt carried for Claude beside it.
+  const contexts: (readonly string[])[] = []
 
   mock.env(
     on,
@@ -230,6 +234,7 @@ const engine = (on: On, setup: Setup = {}) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'code-map' } }))
   let isRegisterFailed = false
+  let isFocusRefused = false
   on('tool.register', (_, e) => {
     if (setup.registerFailsOnce && !isRegisterFailed) {
       isRegisterFailed = true
@@ -246,7 +251,11 @@ const engine = (on: On, setup: Setup = {}) => {
     backgrounds.push(e.backgroundColor)
     open.add(e.id)
 
-    if (e.focus && !setup.refusesFocus) focused.push(e.id)
+    if (e.focus && setup.refusesFocusOnce && !isFocusRefused) {
+      isFocusRefused = true
+    } else if (e.focus && !setup.refusesFocus) {
+      focused.push(e.id)
+    }
 
     return { value: { isPlaced: true } }
   })
@@ -280,6 +289,7 @@ const engine = (on: On, setup: Setup = {}) => {
   on('skill.prompt', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => {
     submitted.push(e.text)
+    contexts.push(e.context ?? [])
 
     return { text: e.text }
   })
@@ -335,7 +345,7 @@ const engine = (on: On, setup: Setup = {}) => {
     return isError ? { result: 'failed', isError: true } : { result }
   })
 
-  return { disk, opened, sizes, backgrounds, focused, asked, saved, ran, toasts, logs, submitted }
+  return { disk, opened, sizes, backgrounds, focused, asked, saved, ran, toasts, logs, submitted, contexts }
 }
 
 // The session's id, its own folder, and the folder of pane %7.
@@ -1684,17 +1694,20 @@ test("the walkthrough tool moves the pane to the step, at rest too, and answers 
   const ui = await $.ui.mount(PANE)
   const text = await drawn(ui)
 
-  expect(await highlighted(ui)).toEqual(['Order#total'])
+  expect(await highlighted(ui)).toEqual(['Where the total is worked out'])
+  // The list is the route: a row a step, Try it last.
+  expect(text).toMatch(/^▌\| \|1 \|Where the total is worked out · Order#total\|.*\|2 \|A new file · a\.rb\|.*\|3 \|Try it\|/)
+  expect(text).not.toContain('order.rb')
   expect(text).toContain('1 of 3 · Where the total is worked out')
   expect(text).toContain('+    @price * 3')
   // The highlight's tint.
   const texts = await ui.findAll({ type: 'Text' })
-  const tint = texts.find(found => found.text === 'Order#total')?.props.backgroundColor
+  const tint = texts.find(found => found.text === 'Where the total is worked out')?.props.backgroundColor
 
   expect(tint).toBeDefined()
   expect(texts.find(found => found.text === '+    @price * 3')?.props.backgroundColor).toBe(tint)
   expect(texts.find(found => found.text === ' def total')?.props.backgroundColor).toBeUndefined()
-  expect(text).toMatch(/\|Walkthrough 1 of 3 · ctrl\+x tab, then n: next step$/)
+  expect(text).toMatch(/\|Walkthrough 1 of 3 · ctrl\+x tab, then n: next step, p: back$/)
   await ui.unmount()
 })
 
@@ -1719,13 +1732,13 @@ test("a step's notes show in the pane above its code, in place of the change's l
 
   // Each note's line, then its label, drawn inside it.
   expect(text).toContain(
-    '1 of 3 · Where the total is worked out|Does: works out the total, at three times the price.|Does: |Why: the price was doubled, and is now tripled.|Why: |Look at: line 7, the sum.|Look at: |Connects: called by the checkout.|Connects: |─',
+    '1 of 3 · Where the total is worked out|Does: works out the total, at three times the price.|Does: |works out the total, at three times the price.|Why: the price was doubled, and is now tripled.|Why: |the price was doubled, and is now tripled.|Look at: line 7, the sum.|Look at: |line 7, the sum.|Connects: called by the checkout.|Connects: |called by the checkout.|─',
   )
   expect(text).not.toContain('✎')
 
   // The labels quiet, the line pointed at still on the tint.
   const texts = await ui.findAll({ type: 'Text' })
-  const tint = texts.find(found => found.text === 'Order#total')?.props.backgroundColor
+  const tint = texts.find(found => found.text === 'Where the total is worked out')?.props.backgroundColor
 
   expect(texts.find(found => found.text === 'Does: ')?.props.color).toBe('#616d85')
   expect(texts.find(found => found.text === '+    @price * 3')?.props.backgroundColor).toBe(tint)
@@ -1777,7 +1790,7 @@ test('Try it shows its notes in the pane, not the chat', async ($, on) => {
   const ui = await $.ui.mount(PANE)
   const text = await drawn(ui)
 
-  expect(text).toContain('3 of 3 · Try it|Run: rake|Run: |See: the total, tripled.|See: |')
+  expect(text).toContain('3 of 3 · Try it|Run: rake|Run: |rake|See: the total, tripled.|See: |the total, tripled.|')
   expect(text).not.toContain('How to try it is in the chat.')
   await ui.unmount()
 })
@@ -1864,7 +1877,7 @@ test('a saved walk of one repository, but longer than a route may be now, starts
   expect(await walkthrough($)).toContain('longer than a route may be now, is under way, on step 2 of 11: give this one a new route.')
 })
 
-test('a walked step is ticked, those to come show their number, and n asks for the next once', async ($, on) => {
+test('a walked step is ticked, those to come show their number, and n asks Claude for a step with no notes once', async ($, on) => {
   const { submitted } = await walking($, on)
   await $.tool.call({ tool: WALK, step: 2 })
 
@@ -1872,10 +1885,12 @@ test('a walked step is ticked, those to come show their number, and n asks for t
   const text = await drawn(ui)
 
   // Order#total walked; a.rb, the step it is on, by its number.
-  expect(text).toContain('|Order#total| ✓|')
-  expect(text).toContain('|a.rb|')
+  expect(text).toContain('|✓ |Where the total is worked out · Order#total|')
+  expect(text).toContain('|2 |A new file · a.rb|')
   expect(text).toContain('2 of 3 · A new file')
-  expect(await hotkeys(ui)).toEqual(['n', 'j', 'k', 'h', 'l', 'd', 'u'])
+  // A file's diff, numbered, so its notes' line numbers can be found.
+  expect(text).toContain('|    1 |+def a|    2 |+end|')
+  expect(await hotkeys(ui)).toEqual(['n', 'p', 'd', 'u'])
 
   await ui.press({ key: 'next step' })
   await ui.press({ key: 'next step' })
@@ -1883,7 +1898,7 @@ test('a walked step is ticked, those to come show their number, and n asks for t
   await ui.unmount()
 })
 
-test('the last step, Try it, has no row; n there ends the walk and the pane goes back to the map', async ($, on) => {
+test('the last step, Try it, has a row with no file; n there ends the walk and the pane goes back to the map', async ($, on) => {
   const { saved, submitted, sizes } = await walking($, on)
   const answer = said(await $.tool.call({ tool: WALK, step: 3 }))
 
@@ -1892,7 +1907,7 @@ test('the last step, Try it, has no row; n there ends the walk and the pane goes
 
   const resting = await $.ui.mount(PANE)
 
-  expect(await highlighted(resting)).toEqual([])
+  expect(await highlighted(resting)).toEqual(['Try it'])
   expect(await drawn(resting)).toContain('3 of 3 · Try it|How to try it is in the chat.')
   await resting.unmount()
 
@@ -1911,7 +1926,7 @@ test('the last step, Try it, has no row; n there ends the walk and the pane goes
   await after.unmount()
 })
 
-test("a step's code starts two lines above the first line it points at", async ($, on) => {
+test("a step's code starts a line above the first line it points at", async ($, on) => {
   engine(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
@@ -1929,24 +1944,10 @@ test("a step's code starts two lines above the first line it points at", async (
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 14 } } })
   const text = await drawn(ui)
 
-  // Line 35 holds x34: the code starts at line 33, x32.
-  expect(text).toContain('|+  x32 = 32|')
-  expect(text).not.toContain('|+  x31 = 31|')
+  // Line 35 holds x34: the code starts at line 34, x33.
+  expect(text).toContain('|+  x33 = 33|')
+  expect(text).not.toContain('|+  x32 = 32|')
   expect(text).toContain('|+  x34 = 34|')
-  await ui.unmount()
-})
-
-test('a file closed with h opens again for a step in it', async ($, on) => {
-  await walking($, on)
-
-  const ui = await $.ui.mount(browsing(20))
-
-  // Up to order.rb, which h closes.
-  await ui.press({ key: 'close' })
-  await ui.press({ key: 'close' })
-  expect(await drawn(ui)).not.toContain('Order#total')
-  await $.tool.call({ tool: WALK, step: 1 })
-  expect(await highlighted(ui)).toEqual(['Order#total'])
   await ui.unmount()
 })
 
@@ -2045,12 +2046,142 @@ test('a walk begun with the pane not given the keys says, in a toast, how to giv
   await settle()
   await $.tool.call({ tool: WALK, steps: [{ path: 'order.rb', name: 'Order#total', title: 'Total' }, { title: 'Try it' }], step: 1 })
   await clock.advance(300)
+  // Mid-turn, nothing: the pane asks again as the turn ends.
+  expect(toasts).toEqual([])
+  await $.turn.complete(TURN_ENDED)
+  await clock.advance(300)
+  await settle()
 
-  expect(toasts).toEqual(['Code map: the walkthrough is in the pane. ctrl+x tab, then n, for each next step.'])
-  // The next step's call says nothing more.
-  await $.tool.call({ tool: WALK, step: 2 })
+  expect(toasts).toEqual(['Code map: ctrl+x tab gives the walkthrough the keys, then n and p.'])
+  // The next turn's end says nothing more.
+  await $.turn.complete(TURN_ENDED)
   await clock.advance(300)
   expect(toasts).toHaveLength(1)
+})
+
+// A walk given whole: each step with its lines and notes.
+const WHOLE_ROUTE = [
+  {
+    path: 'order.rb',
+    name: 'Order#total',
+    title: 'The total',
+    lines: [[7, 7]],
+    notes: ['Does: works out the total.', 'Why: tripled now.'],
+  },
+  { path: 'a.rb', title: 'A new file', lines: [[1, 2]], notes: ['Does: defines a.'] },
+  { title: 'Try it', notes: ['Run: rake', 'See: the total, tripled.'] },
+]
+
+test('a route given whole, notes and all, is walked by n and p in the pane with no call to Claude', async ($, on) => {
+  const { disk, submitted } = engine(on)
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/a.rb`, content: 'def a\nend\n' })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+
+  const answer = said(await $.tool.call({ tool: WALK, steps: WHOLE_ROUTE, step: 1 }))
+
+  expect(answer).toBe(
+    'Step 1 of 3 shows in the pane: Order#total in order.rb, "The total". The pane lists the route, and shows each step\'s code with your notes above it.\n\nSay nothing in the chat: the pane shows the walk, and goes from step to step as I press n and p, with no call to you. If I ask a question, my message says the step the pane is on: answer it briefly in the chat, then wait. When I move on to other work, call this tool with end: true.',
+  )
+
+  const ui = await $.ui.mount(browsing(20))
+
+  expect(await drawn(ui)).toContain('1 of 3 · The total|Does: works out the total.|')
+  // n: step 2, by the pane alone, its notes and lines from the route.
+  await ui.press({ key: 'next step' })
+  await settle()
+  expect(await drawn(ui)).toContain('2 of 3 · A new file|Does: defines a.|')
+  expect(await highlighted(ui)).toEqual(['A new file'])
+  // p: back to step 1, ticked steps kept.
+  await ui.press({ key: 'back a step' })
+  await settle()
+  expect(await drawn(ui)).toContain('1 of 3 · The total|')
+  // Enter on a step's row goes to it.
+  await ui.press({ key: 'slot 2' })
+  await settle()
+  expect(await drawn(ui)).toContain('3 of 3 · Try it|Run: rake|')
+  // n on the last ends the walk.
+  await ui.press({ key: 'next step' })
+  await settle()
+  expect(await drawn(ui)).not.toContain('Walkthrough')
+  expect(submitted.filter(text => text === 'Next step.' || /^Step \d+\.$/.test(text))).toEqual([])
+  await ui.unmount()
+})
+
+test("a route given whole is refused when a later step's lines miss its code, or a note is too long", async ($, on) => {
+  await walking($, on)
+
+  const missed = said(
+    await $.tool.call({ tool: WALK, steps: WHOLE_ROUTE.map((one, i) => (i === 1 ? { ...one, lines: [[40, 41]] } : one)), step: 1 }),
+  )
+
+  expect(missed).toContain('None of the lines given for step 2, a.rb, are in its code.')
+  expect(missed).toContain('Give the route again, with the right `lines` for step 2.')
+
+  const long = said(
+    await $.tool.call({ tool: WALK, steps: WHOLE_ROUTE.map((one, i) => (i === 2 ? { ...one, notes: ['x'.repeat(130)] } : one)), step: 1 }),
+  )
+
+  expect(long).toContain('Step 3: Note 1 is 130 characters')
+  expect(said(await $.tool.call({ tool: WALK, steps: [{ title: 'Try it', lines: [[1, 1]] }], step: 1 }))).toContain(
+    'Step 1, Try it, has no file: give it notes, not lines.',
+  )
+})
+
+test('a step with no notes in the route is asked of Claude when reached; a step back to one walked is not', async ($, on) => {
+  const { submitted } = await walking($, on)
+  await $.tool.call({ tool: WALK, step: 1, notes: ['Does: works out the total.'] })
+
+  const ui = await $.ui.mount(browsing(20))
+
+  await ui.press({ key: 'slot 2' })
+  expect(submitted).toEqual(['Step 3.'])
+  await $.tool.call({ tool: WALK, step: 3, notes: ['Run: rake'] })
+  // Back to step 1, which kept its notes: no call.
+  await ui.press({ key: 'slot 0' })
+  await settle()
+  expect(await drawn(ui)).toContain('1 of 3 · Where the total is worked out|Does: works out the total.|')
+  expect(submitted).toEqual(['Step 3.'])
+  await ui.unmount()
+})
+
+test("a question typed while walking carries the step the pane is on, and each note has a colour of its own", async ($, on) => {
+  const { contexts } = await walking($, on)
+  await $.tool.call({ tool: WALK, step: 1, notes: ['Does: works out the total.', 'Why: tripled now.'] })
+  await $.prompt.submit({ text: 'why three?', wait: false, origin: { kind: 'composer' } })
+
+  expect(contexts.at(-1)).toEqual([
+    'The code map pane is on step 1 of 3 of the walkthrough: Order#total in order.rb, "Where the total is worked out". Its lines: 7.',
+  ])
+
+  const ui = await $.ui.mount(PANE)
+  const texts = await ui.findAll({ type: 'Text' })
+  const colourOf = (text: string) => texts.find(found => found.text === text)?.props.color
+
+  expect(colourOf('works out the total.')).toBe('ansi256(117)')
+  expect(colourOf('tripled now.')).toBe('ansi256(110)')
+  await ui.unmount()
+})
+
+test('a walk begun in a turn takes the keys as the turn ends, so n and p work at once', async ($, on) => {
+  const { disk, focused, toasts } = engine(on, { refusesFocusOnce: true })
+  const clock = mock.clock(on)
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+  await $.tool.call({ tool: WALK, steps: [{ path: 'order.rb', name: 'Order#total', title: 'Total' }, { title: 'Try it' }], step: 1 })
+
+  const before = focused.length
+
+  await $.turn.complete(TURN_ENDED)
+  await clock.advance(300)
+  await settle()
+
+  expect(focused.length).toBeGreaterThan(before)
+  expect(toasts).toEqual([])
 })
 
 test('a step not on the map is refused, saying what the map has', async ($, on) => {
@@ -2088,7 +2219,7 @@ test('started again in a walkthrough, the pane is back on its step, and /walkthr
 
   const ui = await $.ui.mount(PANE)
 
-  expect(await highlighted(ui)).toEqual(['a'])
+  expect(await highlighted(ui)).toEqual(['The a'])
   // Its notes too.
   expect(await drawn(ui)).toContain('1 of 2 · The a|Does: defines a.|')
   await ui.unmount()

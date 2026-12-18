@@ -52,6 +52,11 @@ export type WalkStep = {
   name?: string
   // A few words, shown above the step's code.
   title: string
+  // The lines that matter in it, and Claude's notes on it: given with the
+  // route, or when Claude shows the step. With them, the pane goes to the
+  // step itself, with no call to Claude.
+  lines?: [number, number][]
+  notes?: string[]
 }
 
 // A walkthrough under way: its route, in the order the code runs; the
@@ -79,7 +84,7 @@ declare module 'claude-code' {
   // The tool /walkthrough has Claude move the pane with.
   interface McpToolInputs {
     'mcp__cc-code-map__walkthrough': {
-      steps?: { path?: string; name?: string; title: string }[]
+      steps?: { path?: string; name?: string; title: string; lines?: [number, number][]; notes?: string[] }[]
       step?: number
       lines?: [number, number][]
       notes?: string[]

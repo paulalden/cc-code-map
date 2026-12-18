@@ -64,6 +64,9 @@ export const isSavedPlan = (value: unknown): value is PlanFile => {
 }
 
 // A walk as map.json kept it, checked: none, if any of it is not whole.
+const isRange = (range: unknown): range is [number, number] =>
+  Array.isArray(range) && range.length === 2 && range.every(Number.isInteger)
+
 export const walkOf = (saved: unknown): Walk => {
   if (typeof saved !== 'object' || saved === null) return NO_WALK
 
@@ -73,9 +76,9 @@ export const walkOf = (saved: unknown): Walk => {
     step !== null &&
     typeof (step as WalkStep).title === 'string' &&
     ['string', 'undefined'].includes(typeof (step as WalkStep).path) &&
-    ['string', 'undefined'].includes(typeof (step as WalkStep).name)
-  const isRange = (range: unknown): range is [number, number] =>
-    Array.isArray(range) && range.length === 2 && range.every(Number.isInteger)
+    ['string', 'undefined'].includes(typeof (step as WalkStep).name) &&
+    ((step as WalkStep).lines === undefined || (Array.isArray((step as WalkStep).lines) && (step as WalkStep).lines!.every(isRange))) &&
+    ((step as WalkStep).notes === undefined || (Array.isArray((step as WalkStep).notes) && (step as WalkStep).notes!.every(isText)))
 
   if (
     !Array.isArray(steps) ||

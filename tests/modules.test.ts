@@ -9,7 +9,7 @@ import { popupList } from '../hooks/popup'
 import { rowsOf } from '../hooks/rows'
 import { mapRead } from '../hooks/saved'
 import type { Where } from '../hooks/state'
-import { argsOf, notesOf, rangesOf, routeOf, workOf } from '../hooks/walkthrough'
+import { TRY_KEY, argsOf, notesOf, rangesOf, routeOf, workOf } from '../hooks/walkthrough'
 
 // Run with `claude plugin test .` from the repo's root.
 //
@@ -221,7 +221,7 @@ test("the pane's rows: a plan's files not written yet first, the file changed la
   // Less each change's line, which heads its code in the pane.
   const rows = rowsOf([CART, ORDER], plans, CWD, HOME, false).filter(row => row.type !== 'why')
   const shape = rows.map(row =>
-    row.type === 'file' ? `file ${row.label}` : `${row.type} ${row.item.name}`,
+    row.type === 'file' ? `file ${row.label}` : row.type === 'step' ? `step ${row.title}` : `${row.type} ${row.item.name}`,
   )
 
   // The plan's file not written yet, at the top; cart.rb closed; order.rb,
@@ -309,8 +309,9 @@ test("the pane knows a walk's step, whether the highlight is on it, and the head
   // Two steps on one row: the first.
   expect([...on.stepOf.entries()]).toEqual([[`${ORDER.path} Order#tax`, 0]])
   expect(stepView(w, undefined).isOnStep).toBe(false)
-  // Try it has no row: on it, with none highlighted.
-  expect(stepView({ ...w, at: 2 }, undefined)).toMatchObject({ isTrying: true, isOnStep: true })
+  // Try it has a row of its own, with no file.
+  expect(stepView({ ...w, at: 2 }, { key: TRY_KEY })).toMatchObject({ isTrying: true, isOnStep: true })
+  expect(stepView({ ...w, at: 2 }, undefined)).toMatchObject({ isTrying: true, isOnStep: false })
   expect(stepView({ ...w, at: -1 }, undefined)).toMatchObject({ isWalking: false, isOnStep: false })
   expect(stepView({ ...w, at: -1 }, undefined).stepOf.size).toBe(0)
 
@@ -327,6 +328,10 @@ test("the pane knows a walk's step, whether the highlight is on it, and the head
   // No code, nothing above it; at Try it, no line for a row.
   expect(codeHeadOf(w, on, picked, undefined, false)).toEqual({})
   expect(codeHeadOf(w, stepView(w, undefined), picked, code, true)).toEqual({})
+  // A step's row: the change's line of the method it stands for.
+  const step = { type: 'step' as const, key: picked.key, path: ORDER.path, at: 0, title: 'The tax', label: 'Order#tax', target: picked }
+
+  expect(codeHeadOf(w, on, step, code, false)).toEqual({ stepLine: '1 of 3 · The tax', why: 'adds VAT' })
 })
 
 // The small model's asks

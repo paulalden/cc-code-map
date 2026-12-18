@@ -28,12 +28,18 @@ const MAX_WALK_NOTES = 5
 const MAX_WALK_NOTE = 120
 
 // The code starts this many lines above the first line pointed at.
-export const WALK_LEAD = 2
+export const WALK_LEAD = 1
+
+// The row of the last step, how to try the change, which has no file.
+export const TRY_KEY = 'try it'
+
+// What n sends for a step Claude has still to write notes on.
+export const stepAsked = (at: number, from: number): string => (at === from + 1 ? WALK_NEXT : `Step ${at + 1}.`)
 export const WALK_SPEC: ToolSpec = {
   name: WALK_TOOL,
   title: 'Code map walkthrough',
   description:
-    "For /walkthrough only. Moves the code map pane to a step of the walkthrough: its row highlighted, its code beside the list, the lines that matter tinted, and your `notes` on it above the code, for the person to read there. Answers with that code, numbered as in the file now. Give the whole route first, as `steps` with `step: 1`; then call it with each `step`, the `lines` that matter and its `notes`; and with `end: true` when the walkthrough is over.",
+    "For /walkthrough only. Shows a walkthrough in the code map pane: the route listed, each step's code beside it, the lines that matter tinted, and your `notes` on it above the code, for the person to read there. Give the whole route in one call, as `steps` with `step: 1`, each step with its `lines` and `notes`: the pane then goes from step to step itself as the person presses n and p, with no call to you. Call it with `end: true` when the walkthrough is over. A step given without notes is shown by a call with its `step`, `lines` and `notes` when the person reaches it.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -50,6 +56,18 @@ export const WALK_SPEC: ToolSpec = {
               description: 'A class or method in it, as the code map lists it; left out for the whole file.',
             },
             title: { type: 'string', description: 'A few words on what the step is.' },
+            lines: {
+              type: 'array',
+              description: 'The lines that matter in it, as numbered in the file now: ranges, as [[12, 15], [20, 20]].',
+              items: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 2, maxItems: 2 },
+            },
+            notes: {
+              type: 'array',
+              description:
+                'What the pane shows above its code, a line each, under 120 characters: "What it does: …", "Why it changed: …", "Look at: …", "How it fits: …". At Try it: "Run: …", "See: …". Plain words; no code.',
+              items: { type: 'string' },
+              maxItems: 5,
+            },
           },
           required: ['title'],
         },
@@ -63,7 +81,7 @@ export const WALK_SPEC: ToolSpec = {
       notes: {
         type: 'array',
         description:
-          'What the pane shows above the step\'s code, a line each, under 120 characters: "Does: …", "Why: …", "Look at: …", "Connects: …". At Try it: "Run: …", "See: …". Plain words; no code.',
+          'What the pane shows above the step\'s code, a line each, under 120 characters: "What it does: …", "Why it changed: …", "Look at: …", "How it fits: …". At Try it: "Run: …", "See: …". Plain words; no code.',
         items: { type: 'string' },
         maxItems: 5,
       },
@@ -77,7 +95,7 @@ export const WALK_SPEC: ToolSpec = {
 // What the tool's answer tells Claude to do next. Its notes, not given:
 // call again with them. Given: nothing in the chat, the pane says it all.
 export const WALK_NOTES =
-  'Now call this tool again with this `step` and its `notes`, for the pane to show above the code: four lines, each under 120 characters. "Does: " what it does now. "Why: " why it changed. "Look at: " the lines that matter, and what to see in them. "Connects: " what calls it, and what it calls. Plain words; don\'t quote the code. If the lines you pointed at are wrong, give the right `lines` with them. Say nothing in the chat.'
+  'Now call this tool again with this `step` and its `notes`, for the pane to show above the code: four lines, each under 120 characters. "What it does: " what it does now. "Why it changed: " why it changed. "Look at: " the lines that matter, and what to see in them. "How it fits: " what calls it, and what it calls. Plain words; don\'t quote the code. If the lines you pointed at are wrong, give the right `lines` with them. Say nothing in the chat.'
 
 export const WALK_SHOWN =
   'Say nothing in the chat: the pane shows it. Stop and wait: I say next, or press n in the pane, for the next step, or ask for another, as back or step 3. If I ask a question, answer it briefly in the chat, then wait again.'
@@ -87,6 +105,17 @@ export const WALK_TRY =
 
 export const WALK_TRIED =
   'Say nothing in the chat: the pane shows how to try it. Stop. When I move on to other work, call this tool with end: true.'
+
+// The whole route given with its notes: the pane goes on alone.
+export const WALK_GIVEN =
+  "Say nothing in the chat: the pane shows the walk, and goes from step to step as I press n and p, with no call to you. If I ask a question, my message says the step the pane is on: answer it briefly in the chat, then wait. When I move on to other work, call this tool with end: true."
+
+// What a message typed while walking carries for Claude: the step shown.
+export const walkContext = (w: Walk, where: Where): string => {
+  const step = w.steps[w.at]!
+
+  return `The code map pane is on step ${w.at + 1} of ${w.steps.length} of the walkthrough: ${stepLabel(step, where)}, "${step.title}".${w.lines.length === 0 ? '' : ` Its lines: ${w.lines.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(', ')}.`}`
+}
 
 export type WalkInput = { steps?: unknown; step?: unknown; lines?: unknown; notes?: unknown; end?: unknown }
 
@@ -122,17 +151,28 @@ export function routeOf(input: unknown, list: readonly MapFile[], where: Where):
   const steps: WalkStep[] = []
 
   for (const [at, one] of input.entries()) {
-    const { path, name, title } = (typeof one === 'object' && one !== null ? one : {}) as Record<string, unknown>
+    const { path, name, title, lines, notes } = (typeof one === 'object' && one !== null ? one : {}) as Record<string, unknown>
     const label = `Step ${at + 1}`
 
     if (typeof title !== 'string' || title.trim() === '') return `${label} has no title.`
 
     const short = oneLine(title).slice(0, MAX_WALK_TITLE)
+    const ranges = rangesOf(lines)
+
+    if (typeof ranges === 'string') return `${label}: ${ranges}`
+
+    const said = notesOf(notes)
+
+    if (said !== undefined && !Array.isArray(said)) return `${label}: ${said.problem}`
+
+    // Its lines and notes, as given.
+    const extra = { ...(ranges.length === 0 ? {} : { lines: ranges }), ...(said === undefined ? {} : { notes: said }) }
 
     if (isNone(path)) {
       if (!isNone(name)) return `${label} names ${String(name)} but no path.`
+      if (ranges.length > 0) return `${label}, Try it, has no file: give it notes, not lines.`
 
-      steps.push({ title: short })
+      steps.push({ title: short, ...extra })
       continue
     }
 
@@ -149,7 +189,7 @@ export function routeOf(input: unknown, list: readonly MapFile[], where: Where):
     const file = found[0]!
 
     if (isNone(name)) {
-      steps.push({ path: file.path, title: short })
+      steps.push({ path: file.path, title: short, ...extra })
       continue
     }
 
@@ -164,7 +204,7 @@ export function routeOf(input: unknown, list: readonly MapFile[], where: Where):
       return `${label}: ${near.length === 0 ? 'no' : 'more than one'} ${name} in ${shown(file.path, where.cwd, where.home)} on the code map. Its classes and methods: ${names === '' ? 'none' : names}. Or leave the name out, for the whole file.`
     }
 
-    steps.push({ path: file.path, name: near[0]!.name, title: short })
+    steps.push({ path: file.path, name: near[0]!.name, title: short, ...extra })
   }
 
   return steps
@@ -201,7 +241,7 @@ export function rangesOf(input: unknown): [number, number][] | string {
 export function notesOf(input: unknown): string[] | undefined | { problem: string } {
   if (isNone(input)) return undefined
 
-  const wrong = `\`notes\` is a list of 1 to ${MAX_WALK_NOTES} lines of text, as ["Does: …", "Why: …", "Look at: …", "Connects: …"].`
+  const wrong = `\`notes\` is a list of 1 to ${MAX_WALK_NOTES} lines of text, as ["What it does: …", "Why it changed: …", "Look at: …", "How it fits: …"].`
 
   if (!Array.isArray(input) || input.length === 0 || input.length > MAX_WALK_NOTES) return { problem: wrong }
 
@@ -295,8 +335,9 @@ export const isWalkOf = (w: Walk, files: readonly MapFile[]): boolean =>
 export const isPointedAt = (w: Walk, line: number | undefined): boolean =>
   line !== undefined && w.lines.some(([from, to]) => line >= from && line <= to)
 
-// The walk after a call on step `at`: its lines and notes as given, else,
-// called again on the step shown, as they were; and the steps walked.
+// The walk on step `at`: its lines and notes as given, else as the step
+// keeps them, from the route or an earlier call; kept on the step too, so
+// going back to it needs no call. And the steps walked.
 export function walkTo(
   w: Walk,
   at: number,
@@ -304,18 +345,30 @@ export function walkTo(
   lines: [number, number][] | undefined,
   notes: string[] | undefined,
 ): Walk {
+  const step = w.steps[at]
   const isAgain = !isNew && at === w.at
-  const pointed = lines ?? (isAgain ? w.lines : [])
-  const kept = notes ?? (isAgain ? w.notes : undefined)
+  const pointed = step?.path === undefined ? [] : (lines ?? step.lines ?? (isAgain ? w.lines : []))
+  const kept = notes ?? step?.notes ?? (isAgain ? w.notes : undefined)
+  const steps =
+    step === undefined
+      ? w.steps
+      : w.steps.map((one, place) =>
+          place !== at
+            ? one
+            : { ...one, ...(pointed.length === 0 ? {} : { lines: pointed }), ...(kept === undefined ? {} : { notes: kept }) },
+        )
 
   return {
-    steps: w.steps,
+    steps,
     at,
-    lines: w.steps[at]?.path === undefined ? [] : pointed,
+    lines: pointed,
     walked: [...new Set([...w.walked, at])].sort((a, b) => a - b),
     ...(kept === undefined ? {} : { notes: kept }),
   }
 }
+
+// Whether the pane can show step `at` itself: it has notes to show.
+export const isShowable = (w: Walk, at: number): boolean => (w.steps[at]?.notes?.length ?? 0) > 0
 
 // Lines pointed at, none of them in the step's code: refused, so the pane
 // never tints, or notes never point at, what is not there.

@@ -31,6 +31,14 @@ const COLOURS = {
 
 export type Colours = typeof COLOURS
 
+// A walkthrough step's notes: one colour, lightest first, a step darker
+// each line, so each reads apart without many colours at once. Nord's
+// steel blue, well apart from the diff's green, red and yellow. As 256
+// colours, so tmux draws them as they are: #87d7ff, #87afd7 and #5f87af,
+// the darkest kept for a fourth note and a fifth. Not 153, #afd7ff, which
+// themes such as Nord's for kitty set to orange.
+export const NOTE_COLOURS = ['ansi256(117)', 'ansi256(110)', 'ansi256(67)', 'ansi256(67)', 'ansi256(67)'] as const
+
 const COLOUR = /^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-zA-Z]+|ansi256\(\d{1,3}\))$/
 
 // Under tmux, the nearest of the 256 colours to the default tint is a light

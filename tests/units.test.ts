@@ -194,7 +194,7 @@ test('a wide pane has the code beside the list; a narrow one, below it, the list
   ).toMatchObject({ showsCode: true, hasPick: true })
 })
 
-test("a step's code starts two lines above the first line it points at, and never past its end", async () => {
+test("a step's code starts a line above the first line it points at, and never past its end", async () => {
   const code: CodeView = {
     lines: Array.from({ length: 40 }, (_, i) => ({ text: `line ${i + 1}`, line: i + 1, number: String(i + 1) })),
   }
@@ -202,7 +202,7 @@ test("a step's code starts two lines above the first line it points at, and neve
   const list = listLayout(listOf(3, 0), WIDE, { ...BROWSING, isWalking: true })
   const seeking = codeLayout(code, list, WIDE, { w, isOnStep: true, top: 0, isSeeking: true })
 
-  expect(seeking).toMatchObject({ top: 17, isSeeking: false, room: 14, step: 7 })
+  expect(seeking).toMatchObject({ top: 18, isSeeking: false, room: 14, step: 7 })
   // Scrolled past the end: back to the last room's worth.
   expect(codeLayout(code, list, WIDE, { w, isOnStep: true, top: 99, isSeeking: false }).top).toBe(26)
   // A note, the step's line, and a one-line why with its rule take rows.

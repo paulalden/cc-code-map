@@ -157,32 +157,33 @@ Type `/walkthrough` and Claude walks you through one piece of the session's work
 In a narrow terminal, a step looks like this:
 
 ```
-▾ lib/order.rb                     +5 −4
-  ~ Order#total                         ✓
-▌ + Order#tax                           2
-▸ lib/report.rb                    +17 −0
+  ✓ The total · Order#total
+▌ 2 Where the tax is worked out · Order#tax
+  3 The report · Report#monthly
+  4 Try it
 ────────────────────────────────────────
 2 of 4 · Where the tax is worked out
-Does: adds VAT at 20% to the subtotal.
-Why: invoices showed prices without tax.
+What it does: adds VAT at 20% to the subtotal.
+Why it changed: invoices showed prices without tax.
 Look at: 15, the rate applied.
-Connects: called by Order#total.
+How it fits: called by Order#total.
 ────────────────────────────────────────
    14 +  def tax(rate = 0.2)
    15 +    subtotal * rate
    16 +  end
 ────────────────────────────────────────
-n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
+n: next p: back  d: ⇣ u: ⇡  Esc
 ```
 
 - **One piece of work:** the repository changed last, or the one you name, as `/walkthrough fix-tax`. Claude names the others in one line.
 - **At most 8 steps, then *Try it*:** the classes and methods that matter, in the order the code runs.
-- **Each step:** the pane highlights the method, shows its code and tints the lines that matter.
-- **Claude's notes, in the pane:** above the code, what it does, why it changed, what to look at, and what it connects to.
+- **The list is the route:** a row a step, its title and the method or file it is.
+- **Each step:** its code, numbered as in the file now, with the lines that matter tinted.
+- **Claude's notes, in the pane:** above the code, what it does, why it changed, what to look at, and what it connects to, in shades of steel blue, lightest first.
+- **Instant steps:** Claude writes every step's notes up front, so <kbd>n</kbd>, <kbd>p</kbd>, <kbd>j</kbd>, <kbd>k</kbd>, the arrows and <kbd>Enter</kbd> on a row move at once, with no wait for Claude.
+- **The keys come to the pane:** once Claude's turn ends, the pane takes the keys, so <kbd>n</kbd> works straight away. If it can't, a toast says which key gives it them.
 - **A quiet chat:** Claude says nothing there and waits.
-- **Next step:** press <kbd>n</kbd> in the pane, or type `next`. At the first step, a toast says which keys give the pane the keys.
-- **Another step:** ask for it, as `back` or `step 3`.
-- **Questions:** press <kbd>Esc</kbd> and ask. Then press <kbd>ctrl</kbd>+<kbd>g</kbd> and <kbd>n</kbd> to carry on.
+- **Questions:** press <kbd>Esc</kbd> and ask. Claude is told which step you're on, and the pane takes the keys back after it answers.
 - **Progress:** a ✓ marks each step you've seen, and a number each one still to come.
 - **The last step, *Try it*:** in the pane, the command to run or the key to press, and what you should see.
 - **Stopping:** press <kbd>n</kbd> on the last step, type `/code-map hide`, or move on to other work.
@@ -193,7 +194,8 @@ n: next  j: ↓ k: ↑ h: ▸ l: ▾  d: ⇣ u: ⇡  Esc
 
 - **The tour never asks for permission.** Claude moves the pane with the mod's own `walkthrough` tool, which does nothing else.
 - **Claude is given the map of one repository,** and what the last approved plan still has to write there.
-- **Notes that would show wrong are refused:** one over 120 characters, or with lines that miss the step's code. Claude is told why and calls again.
+- **Notes that would show wrong are refused:** one over 120 characters, or with lines that miss the step's code, for any step of the route. Claude is told why and calls again.
+- **A step given without notes** is asked of Claude when you reach it, as before.
 - **A step gone since the route was given is refused:** as a method added this session and then renamed. Claude gives the route again.
 - **A route over 9 steps is refused,** so a long session still gets a short walk.
 - **Under tmux, it also gets the session's diffs,** up to about 16,000 characters, so it explains what was written rather than what it remembers. The code's diffs come first, then tests' and docs'; files left out for room are named.

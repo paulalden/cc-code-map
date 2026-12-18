@@ -5,14 +5,19 @@
 import type { Elements, RenderSurface } from 'claude-code'
 
 import type { Walk, WalkStep } from '../types'
-import { MARK } from './colours'
+import { MARK, NOTE_COLOURS } from './colours'
+import { numbered } from './diffs'
 import type { Colours } from './colours'
 import type { Row } from './rows'
-import { WALK_LEAD, isPointedAt, isWalkOn, stepKey } from './walkthrough'
+import { TRY_KEY, WALK_LEAD, isPointedAt, isWalkOn, stepKey } from './walkthrough'
 import type { CodeView } from './state'
 
 // A walk's keys take this many columns more.
 const WALK_KEYS_COLUMNS = 10
+
+// The list's share of the width beside the code: less while walking, as a
+// step's row is short and its code and notes want the room.
+export const listShare = (isWalking: boolean): number => (isWalking ? 0.3 : 0.45)
 
 // A pane at least this wide has the code beside the list; narrower, as
 // docked beside the transcript, below it, the width of the pane.
@@ -85,7 +90,7 @@ export const stepView = (w: Walk, cursor: { key: string } | undefined): StepView
   const isWalking = isWalkOn(w)
   const step = isWalking ? w.steps[w.at] : undefined
   const isTrying = step !== undefined && step.path === undefined
-  const isOnStep = step !== undefined && (isTrying ? cursor === undefined : cursor?.key === stepKey(step))
+  const isOnStep = step !== undefined && cursor?.key === (stepKey(step) ?? TRY_KEY)
   const stepOf = new Map<string, number>()
 
   for (const [at, one] of w.steps.entries()) {
@@ -113,13 +118,15 @@ export const codeHeadOf = (
       : undefined
   // Claude's notes on the step, in place of the change's one line.
   const notes = stepLine !== undefined && (w.notes?.length ?? 0) > 0 ? w.notes : undefined
+  // A step's row: the method's or file's it stands for.
+  const row = picked?.type === 'step' ? picked.target : picked
   const why =
-    notes !== undefined || code === undefined || isTryShown || picked === undefined
+    notes !== undefined || code === undefined || isTryShown || row === undefined
       ? undefined
-      : picked.type === 'item'
-        ? picked.item.why
-        : picked.type === 'file'
-          ? picked.file?.why
+      : row.type === 'item'
+        ? row.item.why
+        : row.type === 'file'
+          ? row.file?.why
           : undefined
 
   return {
@@ -253,7 +260,7 @@ export const codeLayout = (
   },
 ): CodeLayout => {
   const columns = Math.max(
-    list.isStacked ? room.columns : room.columns - Math.ceil(room.columns * 0.45) - 1,
+    list.isStacked ? room.columns : room.columns - Math.ceil(room.columns * listShare(isWalkOn(at.w))) - 1,
     1,
   )
   // The one line's rows, as it wraps by words, and its rule's.
@@ -301,6 +308,7 @@ export type PaneActions = {
   press: (key: string) => unknown
   next: () => unknown
   move: (by: number) => unknown
+  back: () => unknown
   fold: (isOpening: boolean) => unknown
   scroll: (by: number) => unknown
 }
@@ -323,7 +331,11 @@ export const listColumn = (
   const slots = new Map(stops.map((at, place) => [at, place - list.first]))
 
   return (
-    <Box flexDirection="column" width={list.showsCode && !list.isStacked ? '45%' : '100%'} flexShrink={0}>
+    <Box
+      flexDirection="column"
+      width={list.showsCode && !list.isStacked ? `${Math.round(listShare(isWalkOn(w)) * 100)}%` : '100%'}
+      flexShrink={0}
+    >
       {rows.slice(top, top + list.listRoom).map((row, i) => {
         // A change's one line heads the row's code instead.
         if (row.type === 'why') return null
@@ -370,6 +382,36 @@ export const listColumn = (
             </Button>
           </Box>
         )
+
+        // A step of the route: ✓ once walked, else its number, the one on
+        // show in yellow; its title, then what it is, quiet.
+        if (row.type === 'step') {
+          const isHere = row.at === w.at
+          const isDone = w.walked.includes(row.at) && !isHere
+
+          return (
+            <Box key={row.key} flexDirection="row" backgroundColor={tint}>
+              <Box flexShrink={0}>
+                {pointer(' ', undefined)}
+                <Text color={isDone ? c.added : isHere ? c.changed : c.quiet} backgroundColor={tint}>
+                  {isDone ? '✓' : String(row.at + 1)}{' '}
+                </Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text wrap="truncate-end" backgroundColor={tint}>
+                  <Text bold={isHere} color={isDone && !isPicked ? c.quiet : undefined} backgroundColor={tint}>
+                    {row.title}
+                  </Text>
+                  {row.label === '' ? null : (
+                    <Text color={c.quiet} backgroundColor={tint}>
+                      {` · ${row.label}`}
+                    </Text>
+                  )}
+                </Text>
+              </Box>
+            </Box>
+          )
+        }
 
         if (row.type === 'file') {
           const isPlanned = row.file === undefined
@@ -521,13 +563,14 @@ export const codeColumn = (
       </Text>
     )}
     {(at.notes ?? []).slice(0, shown.notesShown).map((note, i) => {
-      // "Does: …": its label quiet, as the code's line numbers are.
-      const label = /^[A-Z][A-Za-z ]{0,11}: /.exec(note)?.[0] ?? ''
+      // "What it does: …": its label quiet, as the code's line numbers are; each
+      // note a colour of its own, so the lines read apart.
+      const label = /^[A-Z][A-Za-z ]{0,15}: /.exec(note)?.[0] ?? ''
 
       return (
         <Text key={`note ${i}`} wrap={shown.isNotesWrapped ? 'wrap' : 'truncate-end'}>
           <Text color={c.quiet}>{label}</Text>
-          {note.slice(label.length)}
+          <Text color={NOTE_COLOURS[i % NOTE_COLOURS.length]}>{note.slice(label.length)}</Text>
         </Text>
       )
     })}
@@ -561,8 +604,13 @@ export const codeColumn = (
           </Text>
         )
 
-        // A method's lines: its line numbers, quiet, beside them.
-        return line.number === undefined ? (
+        // A method's lines: its line numbers, quiet, beside them; on a
+        // step, a file's diff's too, so its notes' numbers can be found.
+        const number =
+          line.number ??
+          (at.isOnStep && line.line !== undefined ? (line.text.startsWith('-') ? '     ' : numbered(line.line)) : undefined)
+
+        return number === undefined ? (
           <Box key={`code ${shown.top + i}`} backgroundColor={pointed}>
             {text}
           </Box>
@@ -570,7 +618,7 @@ export const codeColumn = (
           <Box key={`code ${shown.top + i}`} flexDirection="row" backgroundColor={pointed}>
             <Box flexShrink={0}>
               <Text color={c.quiet} backgroundColor={pointed}>
-                {line.number}{' '}
+                {number}{' '}
               </Text>
             </Box>
             <Box flexGrow={1} flexShrink={1}>
@@ -604,16 +652,34 @@ export const keyRow = (
   const isShort = room.columns < KEYS_COLUMNS + (isWalking ? WALK_KEYS_COLUMNS : 0)
   const isLastStep = isWalking && w.at >= w.steps.length - 1
 
-  // Few keys, as a file tree's: ↑ ↓ and ⏎ work too, unlisted. In a
-  // walkthrough, n first: the next step, or done on the last.
-  return room.isFocused ? (
-    <Box flexDirection="row">
-      {isWalking ? (
+  // In a walkthrough: n and p, through the steps; d and u, the code.
+  if (room.isFocused && isWalking) {
+    return (
+      <Box flexDirection="row">
         <Button key="next step" hotkey="n" plain onPress={() => actions.next()}>
           <Text color={c.quiet}>{isLastStep ? 'done' : at.isNextAsked ? 'next…' : 'next'}</Text>
         </Button>
-      ) : null}
-      {isWalking ? <Text>  </Text> : null}
+        <Text> </Text>
+        <Button key="back a step" hotkey="p" plain onPress={() => actions.back()}>
+          <Text color={c.quiet}>back</Text>
+        </Button>
+        <Text>  </Text>
+        <Button key="scroll down" hotkey="d" plain onPress={() => actions.scroll(shown.step)}>
+          <Text color={c.quiet}>{isShort ? '⇣' : 'code down'}</Text>
+        </Button>
+        <Text> </Text>
+        <Button key="scroll up" hotkey="u" plain onPress={() => actions.scroll(-shown.step)}>
+          <Text color={c.quiet}>{isShort ? '⇡' : 'code up'}</Text>
+        </Button>
+        <Text>  </Text>
+        <Text color={c.quiet}>{isShort ? 'Esc' : 'Esc: back to the prompt'}</Text>
+      </Box>
+    )
+  }
+
+  // Few keys, as a file tree's: ↑ ↓ and ⏎ work too, unlisted.
+  return room.isFocused ? (
+    <Box flexDirection="row">
       <Button key="down" hotkey="j" plain onPress={() => actions.move(1)}>
         <Text color={c.quiet}>{isShort ? '↓' : 'down'}</Text>
       </Button>
@@ -646,7 +712,7 @@ export const keyRow = (
     </Box>
   ) : isWalking ? (
     <Text color={c.quiet} wrap="truncate-end">
-      Walkthrough {w.at + 1} of {w.steps.length} · {at.focusKey}, then n: {isLastStep ? 'done' : 'next step'}
+      Walkthrough {w.at + 1} of {w.steps.length} · {at.focusKey}, then n: {isLastStep ? 'done' : 'next step'}, p: back
     </Text>
   ) : (
     <Text color={c.quiet} wrap="truncate-end">

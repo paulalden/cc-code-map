@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0 (2026-12-18)
+
+- **Instant steps:** Claude gives the whole route in one call, each step
+  with its lines and notes, and the pane goes from step to step itself:
+  n and p, j and k, the arrows, and Enter on a row, with no call to
+  Claude. A step with no notes is still asked of Claude when reached.
+- **The list is the route:** while walking, a row a step, in order, its
+  title and the method or file it is, Try it last; the code takes 70% of
+  the width.
+- **Numbered code:** a file's diff on a step shows its line numbers, and
+  the code starts a line above the lines that matter.
+- **Plainer note labels:** What it does, Why it changed, Look at and How
+  it fits, in place of Does, Why and Connects.
+- **Notes in shades of steel blue:** lightest first, darker down the lines, so
+  they read apart, as a diff's do, without looking busy.
+- **The keys come to the pane:** when Claude's turn ends after a walk
+  begins, or after a question, the pane takes the keys, so n works at
+  once; a toast says how only if it can't.
+- **Questions know the step:** a message typed while walking carries,
+  for Claude only, the step the pane is on.
+
 ## 0.6.0 (2026-12-18)
 
 - **/walkthrough explains in the pane:** Claude's notes on each step,

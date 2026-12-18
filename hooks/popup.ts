@@ -85,7 +85,7 @@ export const popupList = (
         name,
         why: field(row.item.why ?? ''),
       })
-    } else {
+    } else if (row.type === 'item') {
       const { item } = row
       const name = field(item.name)
       const at = item.line === undefined ? '' : SGR.dim(` ${item.line}`)

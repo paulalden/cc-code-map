@@ -2,7 +2,7 @@
 // has still to write, in the order the pane lists them. Pure: no engine,
 // no state.
 
-import type { MapFile, MapItem, PlanFile, PlanItem } from '../types'
+import type { MapFile, MapItem, PlanFile, PlanItem, WalkStep } from '../types'
 import { MARK } from './colours'
 import { labelOf, sameName, samePath, shown } from './paths'
 
@@ -24,6 +24,54 @@ export type Row =
   | { type: 'item'; key: string; path: string; item: MapItem }
   | { type: 'why'; key: string; path: string; text: string }
   | { type: 'planned'; key: string; path: string; item: PlanItem }
+  // A walkthrough's step, in the route's order: by its place, its title,
+  // and what it is, a method or a file; and the row whose code it shows,
+  // none for Try it.
+  | { type: 'step'; key: string; path: string; at: number; title: string; label: string; target?: Row }
+
+// While walking, the list is the route: a row a step, Try it last. A step
+// on the same row as an earlier one is left out, as its row is the same.
+export const stepRows = (
+  steps: readonly WalkStep[],
+  list: readonly MapFile[],
+  cwd: string,
+  home: string,
+  tryKey: string,
+): Row[] => {
+  const rows: Row[] = []
+
+  for (const [at, step] of steps.entries()) {
+    if (step.path === undefined) {
+      rows.push({ type: 'step', key: tryKey, path: '', at, title: step.title, label: '' })
+      continue
+    }
+
+    const file = list.find(one => one.path === step.path)
+    const item = file?.items.find(one => one.name === step.name)
+    const key = step.name === undefined ? step.path : `${step.path} ${step.name}`
+
+    if (rows.some(row => row.key === key)) continue
+
+    const target: Row | undefined =
+      file === undefined
+        ? undefined
+        : item !== undefined
+          ? { type: 'item', key, path: file.path, item }
+          : { type: 'file', key, path: file.path, label: '', file, isOpen: true, count: file.items.length }
+
+    rows.push({
+      type: 'step',
+      key,
+      path: step.path,
+      at,
+      title: step.title,
+      label: step.name ?? labelOf(step.path, file?.root, cwd, home),
+      ...(target === undefined ? {} : { target }),
+    })
+  }
+
+  return rows
+}
 
 // The pane opens the files it is given, or else the file changed last; the
 // popup opens every file.

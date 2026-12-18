@@ -9,7 +9,7 @@ import { ASKED_KEPT, MAX_ASKED, MAX_MODEL_CALLS, MODEL, MODEL_MS } from './limit
 import { oneLine, parsed, planned, structured } from './plan'
 import { isClaudesOwn, shown } from './paths'
 import { coloursOf, sgrOf } from './colours'
-import { listing, rowsOf } from './rows'
+import { listing, rowsOf, stepRows } from './rows'
 import type { Row } from './rows'
 import { popupList } from './popup'
 import { MAP_FILE, beforeName, cacheOf, diffName, oldDiffName, tidied } from './cache'
@@ -31,6 +31,8 @@ import {
 import {
   MAX_WALK_CODE,
   NO_WALK,
+  TRY_KEY,
+  WALK_GIVEN,
   WALK_NEXT,
   WALK_NOTES,
   WALK_SHOWN,
@@ -41,14 +43,17 @@ import {
   argsOf,
   isNone,
   isPointedAt,
+  isShowable,
   isWalkOf,
   isWalkOn,
   notesOf,
   rangesOf,
   isMissed,
   routeOf,
+  stepAsked,
   stepKey,
   stepLabel,
+  walkContext,
   walkTo,
   workOf,
 } from './walkthrough'
@@ -467,10 +472,22 @@ async function paneView($: EngineInterface, where: Where, isBrowsing: boolean): 
     opened.add(inFile ?? walkPath ?? newest ?? '')
   }
 
-  // A change's one line is not in the list: it heads the row's code.
-  const rows = rowsOf(list, plans, where.cwd, where.home, false, opened).filter(row => row.type !== 'why')
+  // Walking, the list is the route. Else, a change's one line is not in
+  // the list: it heads the row's code.
+  const isWalking = isWalkOn(w)
+  const rows = isWalking
+    ? stepRows(w.steps, list, where.cwd, where.home, TRY_KEY)
+    : rowsOf(list, plans, where.cwd, where.home, false, opened).filter(row => row.type !== 'why')
   const stops = rows.map((_, at) => at)
   const placeOf = (key: string | undefined) => stops.findIndex(at => rows[at]?.key === key)
+
+  if (isWalking) {
+    const here = w.steps[w.at]!
+    const on = kept !== undefined && placeOf(kept.key) !== -1 ? kept : undefined
+
+    return { rows, stops, at: Math.max(placeOf(on?.key ?? stepKey(here) ?? TRY_KEY), 0), cursor: on }
+  }
+
   // The row highlighted; gone, as a method renamed, its file's; else the
   // file changed last.
   const at = [cursor?.key, cursor?.path, newest].map(placeOf).find(found => found !== -1) ?? 0
@@ -544,7 +561,8 @@ async function folded($: EngineInterface, where: Where, isOpening: boolean): Pro
   const view = await paneView($, where, true)
   const row = view.rows[view.stops[view.at] ?? -1]
 
-  if (row === undefined) return
+  // The route has no files to open or close.
+  if (row === undefined || row.type === 'step') return
 
   if (isOpening) {
     const next = view.rows[view.stops[view.at + 1] ?? -1]
@@ -580,6 +598,10 @@ async function folded($: EngineInterface, where: Where, isOpening: boolean): Pro
 // shows. The pane takes more rows for the code.
 async function rowPressed($: EngineInterface, where: Where, key: string): Promise<void> {
   const view = await paneView($, where, true)
+  const row = view.rows.find(one => one.key === key)
+
+  // Walking: the walk goes to that step.
+  if (row?.type === 'step') return stepTo($, where, row.at)
 
   if (view.rows[view.stops[view.at] ?? -1]?.key === key) {
     where.browse.isCodeShown = !where.browse.isCodeShown
@@ -614,7 +636,7 @@ function followed($: EngineInterface, where: Where, w: Walk): void {
   const step = w.steps[w.at]
   const key = step === undefined ? undefined : stepKey(step)
 
-  where.browse.cursor = step?.path === undefined || key === undefined ? undefined : { path: step.path, key }
+  where.browse.cursor = step === undefined ? undefined : { path: step.path ?? '', key: key ?? TRY_KEY }
   // A file h closed opens again for a step in it.
   if (step?.path !== undefined) where.browse.shut.delete(step.path)
   where.browse.isCodeShown = true
@@ -740,6 +762,23 @@ async function walked($: EngineInterface, where: Where, input: WalkInput): Promi
     }
   }
 
+  // A route given with lines for its other steps: each checked now, as
+  // the pane goes to them with no call.
+  if (isNew) {
+    for (const [place, one] of next.steps.entries()) {
+      if (place === next.at || (one.lines?.length ?? 0) === 0) continue
+
+      const there = walkTo(next, place, false, undefined, undefined)
+      const found = await stepCodeOf($, where, one)
+
+      if (isMissed(there, found.code)) {
+        return {
+          deny: `None of the lines given for step ${place + 1}, ${stepLabel(one, where)}, are in its code. Its code, numbered as in the file now:\n\n${codeText(found.code, there)}\n\nGive the route again, with the right \`lines\` for step ${place + 1}.`,
+        }
+      }
+    }
+  }
+
   await update($, walk, () => next)
   followed($, where, next)
   void savedList($, where)
@@ -748,16 +787,14 @@ async function walked($: EngineInterface, where: Where, input: WalkInput): Promi
   // is not: a toast says how to give them.
   await paneOpened($, where, WALK_ROWS, isNew)
 
-  if (isNew) {
-    void (async () => {
-      await $.clock.sleep(FOCUS_DELAY_MS)
+  // Asked mid-turn, the keys go nowhere: asked again as the turn ends.
+  if (isNew) where.browse.wantsKeys = true
 
-      const pane = (await $.ui.panes()).find(one => one.id === PANE)
-
-      if (!pane?.isFocused) {
-        $.ui.toast(`Code map: the walkthrough is in the pane. ${where.focusKey}, then n, for each next step.`)
-      }
-    })().catch(error => logged($, 'saying how to give the pane the keys', error))
+  // The whole route with its notes: the pane goes on alone.
+  if (isNew && next.steps.every((_, place) => isShowable(next, place))) {
+    return {
+      result: `Step ${next.at + 1} of ${next.steps.length} shows in the pane: ${stepLabel(next.steps[next.at]!, where)}, "${next.steps[next.at]!.title}". The pane lists the route, and shows each step's code with your notes above it.\n\n${WALK_GIVEN}`,
+    }
   }
 
   return { result: walkAnswer(where, next, code) }
@@ -778,7 +815,6 @@ async function walkCleared($: EngineInterface, where: Where): Promise<boolean> {
   return true
 }
 
-// Ended: the pane back to its size, or hidden again if you had hidden it.
 // The walkthrough tool's name, registering it if this load has not: after
 // a reload, session.start registers it again unawaited, so a call can come
 // first.
@@ -794,6 +830,7 @@ async function walkToolOf($: EngineInterface, where: Where): Promise<string | un
   return where.walkTool
 }
 
+// Ended: the pane back to its size, or hidden again if you had hidden it.
 async function walkEnded($: EngineInterface, where: Where): Promise<void> {
   if (!(await walkCleared($, where))) return
 
@@ -810,21 +847,61 @@ async function walkEnded($: EngineInterface, where: Where): Promise<void> {
   await paneOpened($, where)
 }
 
-// n in the pane: asks Claude for the next step, once until it comes; on
-// the last step, ends the walk.
-async function nextStep($: EngineInterface, where: Where): Promise<void> {
+// The pane to step `to` of the walk: by itself, when the step has its
+// notes, from the route or an earlier call; else asked of Claude, once
+// until it comes. Past the last step, the walk ends.
+async function stepTo($: EngineInterface, where: Where, to: number): Promise<void> {
   const w = await read($, walk)
 
-  if (!isWalkOn(w)) return
-  if (w.at >= w.steps.length - 1) return walkEnded($, where)
+  if (!isWalkOn(w) || to < 0 || to === w.at) return
+  if (to >= w.steps.length) return walkEnded($, where)
+
+  if (isShowable(w, to)) {
+    const next = walkTo(w, to, false, undefined, undefined)
+
+    // Its method gone since, as renamed: Claude shows it as it is now.
+    if ((await stepCodeOf($, where, next.steps[to]!)).gone === undefined) {
+      await update($, walk, () => next)
+      followed($, where, next)
+      void savedList($, where)
+
+      return
+    }
+  }
+
   if (where.browse.isNextAsked) return
 
   where.browse.isNextAsked = true
+  where.browse.wantsKeys = true
   $.ui.invalidate('ui.render')
-  void $.prompt.submit({ text: WALK_NEXT }).catch(error => {
+  void $.prompt.submit({ text: stepAsked(to, w.at) }).catch(error => {
     where.browse.isNextAsked = false
     logged($, 'asking for the next step', error)
   })
+}
+
+// At a turn's end, the pane takes the keys for a walk under way, a moment
+// after, as the prompt is free again; if it is not given them, as when
+// something is typed by then, a toast says how.
+async function walkKeys($: EngineInterface, where: Where): Promise<void> {
+  await $.clock.sleep(FOCUS_DELAY_MS)
+
+  if (!isWalkOn(await read($, walk))) return
+
+  const before = (await $.ui.panes()).find(one => one.id === PANE)
+
+  if (before?.isFocused) return
+
+  await paneOpened($, where, WALK_ROWS, true)
+
+  const pane = (await $.ui.panes()).find(one => one.id === PANE)
+
+  if (!pane?.isFocused) $.ui.toast(`Code map: ${where.focusKey} gives the walkthrough the keys, then n and p.`)
+}
+
+// n and p, j and k: a step on, or back.
+async function stepBy($: EngineInterface, where: Where, by: number): Promise<void> {
+  await stepTo($, where, (await read($, walk)).at + by)
 }
 
 // The map at a session's start: as it was, if started again; its files'
@@ -882,6 +959,7 @@ export const register: Register = (on, options) => {
       isFocused: false,
       isSeeking: false,
       isNextAsked: false,
+      wantsKeys: false,
     },
     built: { diffs: new Map(), views: new Map(), wholes: new Map(), roots: new Map() },
   }
@@ -933,8 +1011,20 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     // Not n's "Next step.", which says nothing a change was for.
-    if (!e.text.startsWith('/') && e.text.trim() !== '' && e.text !== WALK_NEXT) {
+    const isAsked = e.text === WALK_NEXT || /^Step \d+\.$/.test(e.text)
+
+    if (!e.text.startsWith('/') && e.text.trim() !== '' && !isAsked) {
       told.asked = [...told.asked, e.text.trim()].slice(-ASKED_KEPT)
+    }
+
+    // Typed while walking: Claude is told the step the pane is on, and the
+    // pane takes the keys back once it has answered.
+    const w = await read($, walk)
+
+    if (isWalkOn(w) && e.origin.kind === 'composer' && !e.text.startsWith('/')) {
+      where.browse.wantsKeys = true
+
+      return next({ ...e, context: [...(e.context ?? []), walkContext(w, where)] })
     }
 
     // You typed to this session: the popup in your pane shows its map. Not
@@ -1084,6 +1174,12 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       // A next step n asked for and Claude did not show: n asks again.
       where.browse.isNextAsked = false
+      // A walk begun, or a step or a question asked, this turn: the pane
+      // takes the keys, now the prompt is free, so n and p go on.
+      if (where.browse.wantsKeys) {
+        where.browse.wantsKeys = false
+        void walkKeys($, where).catch(error => logged($, 'giving the walkthrough the keys', error))
+      }
       // Your key, read again: one bound since the session started is named.
       void focusKeyOf($, where.home)
         .then(key => {
@@ -1306,6 +1402,16 @@ export const register: Register = (on, options) => {
       return next(e)
     }
 
+    // Walking, ↑ and ↓ go through the steps: the ring follows the walk.
+    if (isWalkOn(await read($, walk))) {
+      const view = await paneView($, where, true)
+      const row = view.rows[(where.browse.first ?? 0) + slot]
+
+      if (row?.type === 'step') void stepTo($, where, row.at).catch(error => logged($, 'going to a step', error))
+
+      return {}
+    }
+
     const wanted = await moved($, where, (_, first) => first + slot)
 
     if (wanted === slot) {
@@ -1392,15 +1498,19 @@ export const register: Register = (on, options) => {
       }
 
       const picked = rows[stops[view.at] ?? -1]
-      const isTryShown = list.showsCode && isTrying && where.browse.cursor === undefined
+      const isTryShown = list.showsCode && isTrying && isOnStep
+      // A step's row shows the code of the method or file it stands for.
+      const codeRow = picked?.type === 'step' ? picked.target : picked
       // Try it: Claude's notes say how, else the chat does.
       const code: CodeView | undefined = isTryShown
         ? (w.notes?.length ?? 0) > 0
           ? { lines: [] }
           : { lines: [], empty: 'How to try it is in the chat.' }
-        : list.showsCode && picked !== undefined
-          ? await codeFor($, where, picked)
-          : undefined
+        : list.showsCode && codeRow !== undefined
+          ? await codeFor($, where, codeRow)
+          : list.showsCode && picked?.type === 'step'
+            ? { lines: [], empty: 'This step is no longer on the code map.' }
+            : undefined
       const { why, stepLine, notes } = codeHeadOf(w, steps, picked, code, isTryShown)
       const shown = codeLayout(code, list, room, {
         w,
@@ -1420,8 +1530,10 @@ export const register: Register = (on, options) => {
       const ui = { Box, Button, Text }
       const actions: PaneActions = {
         press: key => rowPressed($, where, key).catch(error => logged($, 'showing the code', error)),
-        next: () => nextStep($, where).catch(error => logged($, 'going to the next step', error)),
-        move: by => stepped($, where, by).catch(error => logged($, 'moving the highlight', error)),
+        next: () => stepBy($, where, 1).catch(error => logged($, 'going to the next step', error)),
+        back: () => stepBy($, where, -1).catch(error => logged($, 'going back a step', error)),
+        move: by =>
+          (isWalking ? stepBy($, where, by) : stepped($, where, by)).catch(error => logged($, 'moving the highlight', error)),
         fold: isOpening => folded($, where, isOpening).catch(error => logged($, 'opening or closing a file', error)),
         scroll: by => codeScrolled($, where, by),
       }

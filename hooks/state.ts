@@ -42,6 +42,9 @@ export type Browse = {
   isFocused: boolean
   isSeeking: boolean
   isNextAsked: boolean
+  // Whether the pane is to ask for the keys when Claude's turn ends: a walk
+  // begun, or a step asked of Claude, in a turn, when the keys go nowhere.
+  wantsKeys: boolean
 }
 
 // What the map has built, kept until the file or the turn changes: each
