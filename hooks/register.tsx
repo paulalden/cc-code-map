@@ -582,6 +582,9 @@ async function codeShown($: EngineInterface, where: Where, isShown: boolean): Pr
   where.browse.codeTop = 0
   $.ui.invalidate('ui.render')
   await paneOpened($, where)
+  // Drawn again once the pane has its new rows: the first drawing came
+  // before them, and the code waited for the next key.
+  $.ui.invalidate('ui.render')
 }
 
 // h and l, as in a file tree. l goes in: it opens the highlighted file,
@@ -644,6 +647,8 @@ async function rowPressed($: EngineInterface, where: Where, key: string): Promis
   }
 
   await paneOpened($, where)
+  // As for l: drawn again with the pane's new rows.
+  $.ui.invalidate('ui.render')
 }
 
 // d and u, PageDown and PageUp, the wheel: the code down or up.
