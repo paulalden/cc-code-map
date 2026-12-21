@@ -2498,6 +2498,22 @@ test('/code-map help says what each command does, and the keys in the pane', asy
   expect(text).toContain('In a walkthrough: n is the next step, p the one before, and q ends it')
 })
 
+test('in the pane, l on a closed file with nothing to list shows its code at once', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/notes.txt`, content: 'line 0\n' })
+  await $.tool.call({ tool: 'Write', file_path: `${CWD}/order.rb`, content: ORDER })
+
+  const ui = await $.ui.mount(browsing(12))
+
+  await ui.press({ key: 'up' })
+  expect(await highlighted(ui)).toEqual(['notes.txt'])
+  await ui.press({ key: 'open' })
+  expect(await drawn(ui)).toContain('+line 0|')
+  expect(await hotkeys(ui)).toEqual(['j', 'k', 'h', 'l', 'd', 'u'])
+  await ui.unmount()
+})
+
 test('in the pane, l goes into a file and then its code; h comes back out', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })

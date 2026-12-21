@@ -602,7 +602,9 @@ async function folded($: EngineInterface, where: Where, isOpening: boolean): Pro
     const next = view.rows[view.stops[view.at + 1] ?? -1]
     const hasRows = next !== undefined && next.type !== 'file' && next.path === row.path
 
-    if (row.type === 'file' && !row.isOpen) {
+    // A closed file with nothing to list has nothing to open: straight to
+    // its code.
+    if (row.type === 'file' && !row.isOpen && row.count > 0) {
       where.browse.shut.delete(row.path)
       where.browse.opened.add(row.path)
       await refocused($, where, await moved($, where, now => now.at))
