@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 (2026-12-21)
+
+- **`l` shows the code at once:** on a closed file with nothing to list,
+  the first press now shows its code, and the pane is drawn again once it
+  has grown, so the code never waits for the next key.
+- **Review and plan tools:** a tuicr review split and three Claude Code
+  hooks, for plans and a commit per turn, moved here from the author's
+  dotfiles. See "Reviewing and recording".
+
 ## 0.7.1 (2026-12-18)
 
 - **Where you are in the list:** the keys' row ends with `file 3 of 12`,

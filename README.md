@@ -275,6 +275,59 @@ It needs [fzf](https://github.com/junegunn/fzf) 0.53 or later, and colours code 
 
 </details>
 
+## Reviewing and recording
+
+Optional extras that show what changed and why. They are plain scripts,
+not part of the mod: set up the ones you want.
+
+### A review split under tmux
+
+`bin/claude-review.sh` opens [tuicr](https://github.com/agavra/tuicr) beside
+the Claude pane. Comment on lines with `c`, export with `y`, and quit with
+`:q`: the review is pasted into Claude's prompt. Needs tuicr and tmux.
+
+```
+bind v run-shell '~/cc-code-map/bin/claude-review.sh #{pane_id}'
+```
+
+### Claude Code hooks
+
+Three hooks in `claude-hooks/`, added to `~/.claude/settings.json` with the
+path to your copy of this repo:
+
+- **`plan-length-guard.sh`** (PreToolUse, matcher `ExitPlanMode`) sends a
+  plan back to Claude when more than 40 non-blank lines sit above its
+  `## Appendix`, at most twice. `CLAUDE_PLAN_BUDGET` changes the limit;
+  `CLAUDE_PLAN_GUARD=off` turns it off.
+- **`plan-decision-note.sh`** (PostToolUse, matcher `ExitPlanMode`) asks
+  Claude, once you approve a plan, for a short "why" note in
+  `~/.claude/decisions/<repo>/`. Add that folder to
+  `permissions.additionalDirectories`. `CLAUDE_DECISION_NOTES=off` turns it
+  off.
+- **`commit-per-turn.sh`** (Stop) commits what Claude changed each turn,
+  with your prompt as the message, in repos that opt in with
+  `git config claude.commitPerTurn true`. Squash before pushing.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/plan-length-guard.sh" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/plan-decision-note.sh" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/commit-per-turn.sh" }] }
+    ]
+  }
+}
+```
+
+The plan guard checks the shape your CLAUDE.md asks of plans: a TL;DR,
+decisions, structure and at most 8 steps above the appendix, with detail
+below it.
+
 ## Settings
 
 ### The ✎ notes
