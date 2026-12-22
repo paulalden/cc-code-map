@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img width="846" alt="The code map pane above the Claude Code prompt: seven files changed this session, each with how many of its methods changed and the lines added and removed, and a row of hints underneath" src="https://github.com/user-attachments/assets/b003c0d3-af21-488b-9c3e-579621b75789" />
+  <img width="846" alt="The code map pane under Claude's reply: two files open with their changed methods, the highlighted method's diff beside the list, and its note on what changed" src="docs/codemap.png" />
 </p>
 
 ## What you get
@@ -156,6 +156,8 @@ git clone https://github.com/paulalden/cc-code-map /path/to/cc-code-map
 ```
 bind v run-shell '/path/to/cc-code-map/bin/claude-review.sh #{pane_id}'
 ```
+
+![tuicr beside Claude under tmux, with review comments on the diff](docs/review.png)
 
 ```json
 {
