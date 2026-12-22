@@ -281,7 +281,7 @@ Optional extras that show what changed and why. They are plain scripts,
 not part of the mod: set up the ones you want. They run from a clone:
 
 ```
-git clone https://github.com/paulalden/cc-code-map ~/cc-code-map
+git clone https://github.com/paulalden/cc-code-map /path/to/cc-code-map
 ```
 
 ### A review split under tmux
@@ -291,7 +291,7 @@ the Claude pane. Comment on lines with `c`, export with `y`, and quit with
 `:q`: the review is pasted into Claude's prompt. Needs tuicr and tmux.
 
 ```
-bind v run-shell '~/cc-code-map/bin/claude-review.sh #{pane_id}'
+bind v run-shell '/path/to/cc-code-map/bin/claude-review.sh #{pane_id}'
 ```
 
 ### Claude Code hooks
@@ -316,13 +316,13 @@ path to your copy of this repo:
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/plan-length-guard.sh" }] }
+      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "/path/to/cc-code-map/claude-hooks/plan-length-guard.sh" }] }
     ],
     "PostToolUse": [
-      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/plan-decision-note.sh" }] }
+      { "matcher": "ExitPlanMode", "hooks": [{ "type": "command", "command": "/path/to/cc-code-map/claude-hooks/plan-decision-note.sh" }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "~/cc-code-map/claude-hooks/commit-per-turn.sh" }] }
+      { "hooks": [{ "type": "command", "command": "/path/to/cc-code-map/claude-hooks/commit-per-turn.sh" }] }
     ]
   }
 }
