@@ -278,7 +278,11 @@ It needs [fzf](https://github.com/junegunn/fzf) 0.53 or later, and colours code 
 ## Reviewing and recording
 
 Optional extras that show what changed and why. They are plain scripts,
-not part of the mod: set up the ones you want.
+not part of the mod: set up the ones you want. They run from a clone:
+
+```
+git clone https://github.com/paulalden/cc-code-map ~/cc-code-map
+```
 
 ### A review split under tmux
 
