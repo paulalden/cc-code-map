@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2 (2026-12-26)
+
+- **Fixed:** in a session started again, a change or plan that came before
+  the saved map was read back lost the earlier files. It now waits for them.
+
 ## 0.8.1 (2026-12-26)
 
 - **Exact colours under tmux:** with `CLAUDE_CODE_TMUX_TRUECOLOR` set, the

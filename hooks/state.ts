@@ -77,6 +77,11 @@ export type Where = {
   isBackground: boolean
   // The folder's writes, one at a time, in order.
   queue: Promise<unknown>
+  // Resolves once a starting session has read back its saved map, or could
+  // not: a change or plan mapped before then would have the map saved over.
+  // `restoredNow` resolves it.
+  restoring?: Promise<void>
+  restoredNow?: () => void
   // The key that gives the pane the keys from the prompt, as you bound it.
   focusKey: string
   // The map's colours, from the options.

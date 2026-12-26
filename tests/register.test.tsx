@@ -40,6 +40,8 @@ type Setup = {
   promptsDropped?: boolean
   // Held until it resolves: looking for a repository's .git.
   gitLooked?: Promise<void>
+  // Held until it resolves: reading the map saved before.
+  mapRead?: Promise<void>
   // Git's output cut short, as one over the most a run keeps.
   gitTruncated?: boolean
   // Claude Code will not open the pane.
@@ -194,7 +196,9 @@ const engine = (on: On, setup: Setup = {}) => {
   // so the ring's moves log "no implementation" here, and only here.)
   if (!setup.clock) on('clock.sleep', () => ({ value: undefined }))
   // The mod's own files, else the code it maps.
-  on('fs.read', (_, e) => {
+  on('fs.read', async (_, e) => {
+    if (e.path.endsWith('/map.json')) await setup.mapRead
+
     const text = saved.get(e.path) ?? disk.get(e.path)
 
     if (text === undefined) throw new Error(`no such file: ${e.path}`)
@@ -1493,6 +1497,34 @@ test('a change mapped while the session starts again, its repositories not yet l
   expect(text).toContain('a.rb')
   expect(text).toContain('b.rb')
   await ui.unmount()
+})
+
+test('a change made while the saved map is still being read keeps the map, and is added to it', async ($, on) => {
+  let read = () => {}
+  const { disk, saved } = engine(on, { mapRead: new Promise<void>(resolve => (read = resolve)) })
+  disk.set(`${CACHE}/map.json`, SAVED_MAP(false))
+  disk.set(`${CWD}/a.rb`, 'def a\nend\n')
+  disk.set(`${CWD}/b.rb`, 'x\n')
+
+  const started = $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const written = $.tool.call({ tool: 'Write', file_path: `${CWD}/b.rb`, content: 'def b\nend\n' })
+
+  await settle()
+  read()
+  await Promise.all([started, written])
+  await settle()
+
+  const ui = await $.ui.mount(PANE)
+  const text = await drawn(ui)
+
+  expect(text).toContain('a.rb')
+  expect(text).toContain('b.rb')
+  await ui.unmount()
+
+  // And in the map saved for the next start.
+  const kept = JSON.parse(saved.get(`${CACHE}/map.json`) ?? '{}') as { files: { path: string }[] }
+
+  expect(kept.files.map(file => file.path).sort()).toEqual([`${CWD}/a.rb`, `${CWD}/b.rb`])
 })
 
 test("with no copy and git's diff empty, the pane shows the changes the map kept, and says so", async ($, on) => {

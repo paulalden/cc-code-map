@@ -969,6 +969,9 @@ async function stepBy($: EngineInterface, where: Where, by: number): Promise<voi
 async function mapStarted($: EngineInterface, where: Where): Promise<void> {
   // Started again, as by --continue: the map as it was.
   const isRestored = await restored($, where)
+
+  where.restoredNow?.()
+
   // Claude's own files, mapped before the map left them out, go; files
   // mapped before the map knew their repository learn it.
   const unrooted = (await read($, files)).filter(
@@ -1040,6 +1043,8 @@ export const register: Register = (on, options) => {
   const noting: Notes = { told, asking, isOn: explains }
 
   on('session.start', async ($, e, next) => {
+    where.restoring = new Promise(resolve => (where.restoredNow = resolve))
+
     const pane = (await $.env.get('TMUX_PANE').catch(() => undefined)) ?? ''
     const kind = (await $.env.get('CLAUDE_CODE_SESSION_KIND').catch(() => undefined)) ?? ''
 
@@ -1081,10 +1086,16 @@ export const register: Register = (on, options) => {
     } catch (error) {
       // The session starts with the map as far as it got.
       logged($, 'starting the map', error)
+      where.restoredNow?.()
     }
 
     return next(e)
-  }).catch(($, e, next) => failed($, 'starting the session', e, next))
+  }).catch(($, e, next) => {
+    // Failed or too slow: changes wait no longer.
+    where.restoredNow?.()
+
+    return failed($, 'starting the session', e, next)
+  })
 
   on('prompt.submit', async ($, e, next) => {
     // Not n's "Next step.", which says nothing a change was for.
@@ -1297,6 +1308,7 @@ export const register: Register = (on, options) => {
       const text = (ran.result as { plan?: unknown } | undefined)?.plan
 
       if (ran.deny === undefined && !ran.isError && typeof text === 'string' && text.trim() !== '') {
+        await where.restoring
         // Only the last plan you approved is shown, even if it can't be read.
         await update($, plan, () => [])
         await savedList($, where)
@@ -1338,6 +1350,8 @@ export const register: Register = (on, options) => {
         // the code it is writing.
         !isClaudesOwn(result.filePath, where.cwd, where.home)
       ) {
+        await where.restoring
+
         const { path, counts, change } = changeOf(result, result.filePath)
         const root = await rootOf($, where, path)
 

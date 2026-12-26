@@ -1,6 +1,6 @@
 {
   "name": "cc-code-map",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "A pane listing the files Claude changes and the classes and methods each change touches: browse it as a file tree with j, k, h and l, each one's code beside it with what changed marked",
   "author": {
     "name": "Paul Alden"
