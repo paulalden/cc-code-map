@@ -7,9 +7,8 @@ export const MARK = { added: '+', changed: '~', removed: '-' } as const
 //
 // Each set in the plugin's options; these are the defaults, from Nord. A
 // colour is a hex code, a name such as "green", or ansi256(N). Under tmux,
-// Claude Code draws with 256 colours, so a hex code becomes the nearest of
-// them; for the exact colour, set your terminal's palette entry N to it and
-// use ansi256(N).
+// Claude Code draws with 256 colours unless CLAUDE_CODE_TMUX_TRUECOLOR is
+// set, so a hex code becomes the nearest of them.
 const COLOURS = {
   // `+`, the lines added, a diff's added lines: Nord green.
   added: '#a3be8c',
@@ -38,7 +37,7 @@ export const NOTE_COLOURS = ['#88c0d0', '#b48ead', '#d08770', '#81a1c1', '#8fbcb
 
 const COLOUR = /^(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[a-zA-Z]+|ansi256\(\d{1,3}\))$/
 
-// Under tmux, the nearest of the 256 colours to the default tint is a light
+// Rounded under tmux, the nearest of the 256 colours to the default tint is a light
 // grey: there, left at its default, it is the grey Claude Code puts behind
 // your messages instead.
 const PICKED_UNDER_TMUX = 'ansi256(237)'
@@ -54,7 +53,7 @@ export const badColours = (options: Readonly<Record<string, unknown>>): string[]
 
 // A value that is not a colour falls back to the default, so a typo never
 // leaves the map undrawn.
-export const coloursOf = (options: Readonly<Record<string, unknown>>, isTmux: boolean): Colours => {
+export const coloursOf = (options: Readonly<Record<string, unknown>>, isRounded: boolean): Colours => {
   const pick = (key: keyof Colours): string => {
     const value = options[key]
 
@@ -64,7 +63,7 @@ export const coloursOf = (options: Readonly<Record<string, unknown>>, isTmux: bo
     (Object.keys(COLOURS) as (keyof Colours)[]).map(key => [key, pick(key)]),
   ) as Colours
 
-  return isTmux && chosen.picked === COLOURS.picked ? { ...chosen, picked: PICKED_UNDER_TMUX } : chosen
+  return isRounded && chosen.picked === COLOURS.picked ? { ...chosen, picked: PICKED_UNDER_TMUX } : chosen
 }
 
 const NAMED: Record<string, number> = {

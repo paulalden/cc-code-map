@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 (2026-12-26)
+
+- **Exact colours under tmux:** with `CLAUDE_CODE_TMUX_TRUECOLOR` set, the
+  highlighted row's default tint is kept, not switched to grey.
+
 ## 0.8.0 (2026-12-21)
 
 - **`l` shows the code at once:** on a closed file with nothing to list,

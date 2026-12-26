@@ -53,6 +53,8 @@ type Setup = {
   repos?: string[]
   // The tmux pane Claude Code runs in; outside tmux when not given.
   pane?: string
+  // Whether Claude Code draws exact colours under tmux.
+  exactColours?: boolean
   // How the command opening the popup ends.
   popup?: { exitCode: number; stderr: string }
   // What git prints, by what it was asked.
@@ -163,7 +165,12 @@ const engine = (on: On, setup: Setup = {}) => {
   mock.env(
     on,
     setup.pane
-      ? { HOME: '/home/me', TMUX: '/tmp/tmux-501/default,1,0', TMUX_PANE: setup.pane }
+      ? {
+          HOME: '/home/me',
+          TMUX: '/tmp/tmux-501/default,1,0',
+          TMUX_PANE: setup.pane,
+          ...(setup.exactColours ? { CLAUDE_CODE_TMUX_TRUECOLOR: '1' } : {}),
+        }
       : setup.background
         ? { HOME: '/home/me', CLAUDE_CODE_SESSION_KIND: 'bg' }
         : { HOME: '/home/me' },
@@ -1131,6 +1138,21 @@ test('the pane background is an option too', { options: { background: 'ansi256(1
 
   expect(backgrounds.length).toBeGreaterThan(1)
   expect([...new Set(backgrounds)]).toEqual(['ansi256(17)'])
+})
+
+test('under tmux in exact colours, the picked row keeps its default tint', async ($, on) => {
+  const { disk } = engine(on, { pane: '%7', exactColours: true })
+  disk.set(`${CWD}/order.rb`, ORDER)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Edit', file_path: `${CWD}/order.rb`, old_string: '@price * 2', new_string: '@price * 3' })
+  await settle()
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: true } })
+
+  expect((await ui.findAll({ type: 'Text' })).find(found => found.text === 'order.rb')?.props.backgroundColor).toBe(
+    '#343942',
+  )
+  await ui.unmount()
 })
 
 test(

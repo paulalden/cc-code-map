@@ -1048,7 +1048,9 @@ export const register: Register = (on, options) => {
     where.focusKey = await focusKeyOf($, where.home)
     where.session = (await $.session.id().catch(() => '')).replace(/[^A-Za-z0-9_-]/g, '')
     where.isBackground = kind === 'bg'
-    where.colours = coloursOf(options, Boolean(await $.env.get('TMUX').catch(() => undefined)))
+    const tmux = await $.env.get('TMUX').catch(() => undefined)
+    const exact = await $.env.get('CLAUDE_CODE_TMUX_TRUECOLOR').catch(() => undefined)
+    where.colours = coloursOf(options, Boolean(tmux) && !exact)
 
     const bad = badColours(options)
 

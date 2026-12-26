@@ -200,7 +200,7 @@ Colours take a hex code, a name or `ansi256(N)`:
 | `picked` | the highlighted row | `#343942` |
 | `background` | the whole pane | `transparent` |
 
-Under tmux, colours round to 256. For exact ones, set palette slots in your terminal and use `ansi256(N)`.
+Under tmux, Claude Code rounds colours to 256. For exact ones, add `set -as terminal-overrides ',*:RGB'` to `tmux.conf` and set `CLAUDE_CODE_TMUX_TRUECOLOR` to `1` under `env` in `~/.claude/settings.json`.
 
 ## Good to know
 
